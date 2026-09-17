@@ -1370,10 +1370,13 @@
     // 全員になっていないと、ログイン画面へ転送されてこの状態になる。
     return '保管庫に接続できません。電波状況と、Apps Scriptのデプロイ設定（アクセスできるユーザー＝全員）をご確認ください。';
   }
+  // 読み取りにも合言葉を付ける。付けないと、接続先URLさえ分かれば
+  // 誰でも売上一覧を読み出せてしまうため。
   function apiGet(){
     if (!webappUrlReady()) return Promise.reject(new Error('url_not_set'));
+    if (!pin) return Promise.reject(new Error('invalid_pin'));
     var sep = WEBAPP_URL.indexOf('?') >= 0 ? '&' : '?';
-    return fetch(WEBAPP_URL + sep + 'mode=data', { method: 'GET' })
+    return fetch(WEBAPP_URL + sep + 'mode=data&pin=' + encodeURIComponent(pin), { method: 'GET' })
       .then(function(res){
         if (!res.ok) throw new Error('http_' + res.status);
         return res.json();
@@ -1413,6 +1416,8 @@
       setSyncState('');
       // 接続先URLの未設定など、電波の問題ではない場合は毎回はっきり伝える
       var msg = (err && err.message) ? String(err.message) : '';
+      // 合言葉が通らなくなった場合（合言葉を変更した直後など）は入力画面に戻す
+      if (msg === 'invalid_pin'){ handlePinRejected(); return; }
       if (msg === 'url_not_set' || msg.indexOf('http_') === 0){
         showToast(describeApiError(err), 'bad');
       } else if (showSpinner){
