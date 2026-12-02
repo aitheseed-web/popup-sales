@@ -95,7 +95,13 @@
     padding:14px; font-size:15px; font-weight:700; margin-bottom:12px;}
   .scan-btn svg{width:20px; height:20px; flex:0 0 auto;}
   .scan-btn:disabled{opacity:.5;}
-  .tagphoto-btn{background:var(--ink); color:var(--paper);}
+  /* 主：タグ撮影。1枚で全項目が入るので、こちらを大きく目立たせる */
+  .scan-btn-main{padding:19px 14px; font-size:17px;}
+  /* 従：バーコードスキャン。枠線だけにして、補助的な手段だと分かるようにする */
+  .scan-btn-sub{background:transparent; color:var(--ink-soft);
+    border:1.5px solid var(--line); font-size:14px; padding:11px 14px; font-weight:600;}
+  /* 読み取れなかったときに、その場に出すスキャンボタン */
+  .scan-btn-inline{margin:10px 0 2px; font-size:15px; padding:13px;}
   .ocr-result{background:var(--paper); border:1px solid var(--line); border-radius:9px;
     padding:10px 12px; margin:0 0 12px;}
   .ocr-result[hidden]{display:none;}
@@ -199,7 +205,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.4</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.1</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -219,7 +225,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.4</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.1</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -237,13 +243,15 @@
     <div class="screen" id="screen-add">
     <div class="card" id="add-panel">
       <h2>売れた商品を追加</h2>
-      <button type="button" class="scan-btn" id="scan-open">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3"/><path d="M4 12h16" stroke-dasharray="1.5 2.5"/></svg>
-        バーコードをスキャン
-      </button>
-      <button type="button" class="scan-btn tagphoto-btn" id="tagphoto-open">
+      <!-- タグ撮影が主、バーコードスキャンが従。1枚撮れば全項目が入るため、
+           ふだんはタグ撮影だけを使ってもらう。スキャンは読み取れなかったときの手段。 -->
+      <button type="button" class="scan-btn scan-btn-main" id="tagphoto-open">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.3"/></svg>
-        タグ全体を撮影して読み取る
+        タグ全体を撮影する
+      </button>
+      <button type="button" class="scan-btn scan-btn-sub" id="scan-open">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3"/><path d="M4 12h16" stroke-dasharray="1.5 2.5"/></svg>
+        バーコードだけ読む
       </button>
       <input type="file" accept="image/*" capture="environment" id="tagphoto-input" style="display:none;">
       <div class="lookup-preview" id="ocr-status"></div>
@@ -353,7 +361,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.0.4';
+  var APP_VERSION = 'v1.1';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1102,10 +1110,21 @@
       });
     });
   }
-  function setOcrStatus(msg, kind){
+  // withScan を指定すると、メッセージの下に「バーコードをスキャン」ボタンを出す。
+  // ふだんスキャンは小さな補助ボタンにしてあるため、読み取れなかったときだけ
+  // 目の前に出して、次に何をすればよいか迷わせないようにする。
+  function setOcrStatus(msg, kind, withScan){
     var el = document.getElementById('ocr-status');
     el.className = 'lookup-preview' + (kind ? ' '+kind : '');
     el.textContent = msg || '';
+    if (withScan){
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scan-btn scan-btn-inline';
+      btn.textContent = 'バーコードをスキャン';
+      btn.addEventListener('click', function(){ openScanner(); });
+      el.appendChild(btn);
+    }
   }
   function showOcrResult(text){
     document.getElementById('ocr-result-text').textContent = text;
@@ -1249,20 +1268,20 @@
           janMsg = 'JANコードは読み取れませんでした。「バーコードをスキャン」か手入力をご利用ください。';
         }
         if (filledAny){
-          setOcrStatus(janMsg + '（他の項目も自動入力しています。内容をご確認ください）', janSource ? 'ok' : 'bad');
+          setOcrStatus(janMsg + '（他の項目も自動入力しています。内容をご確認ください）', janSource ? 'ok' : 'bad', !janSource);
         } else if (ocrFailure){
           // 何も読めなかったのが「写真の問題」なのか「読み取り機能の問題」なのかを区別して伝える
           setOcrStatus('読み取り機能を起動できませんでした（' + ocrFailure + '）。'
             + 'ページを再読み込みしてもう一度お試しください。急ぐ場合は手入力をご利用ください。', 'bad');
         } else {
-          setOcrStatus(janMsg, 'bad');
+          setOcrStatus(janMsg, 'bad', true);
         }
       })
       .catch(function(err){
         var timedOut = err && err.message === 'ocr_timeout';
         setOcrStatus(timedOut
           ? '読み取りに時間がかかりすぎたため中止しました。通信状況の良い場所でもう一度お試しいただくか、手入力をご利用ください。'
-          : '読み取りに失敗しました。手入力をご利用ください。', 'bad');
+          : '読み取りに失敗しました。手入力をご利用ください。', 'bad', true);
       })
       .then(function(){
         stopTick();
