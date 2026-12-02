@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>POPUP売上</title>
+<!-- ホーム画面に追加したときのアイコン。
+     全画面表示（apple-mobile-web-app-capable）はあえて設定していない。
+     その表示方式ではカメラが使えなくなる端末があり、このアプリでは致命的なため。 -->
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
+<meta name="theme-color" content="#B05C28">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -205,7 +212,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.1.1</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.2</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -225,7 +232,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.1.1</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.2</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -324,7 +331,7 @@
 
     <div class="card" id="finalize-card">
       <h2>売上の確定</h2>
-      <p class="list-hint" id="finalize-hint">確定すると、この日の明細を「店舗名＋日付」という名前のスプレッドシートに書き出します。</p>
+      <p class="list-hint" id="finalize-hint">確定すると、この日の売上が本社に送られます。あとから直して、押し直すこともできます。</p>
       <div class="finalized-state" id="finalized-state" hidden></div>
       <button type="button" class="add-btn" id="finalize-btn">この日の売上を確定する</button>
       <div class="report-box" id="report-box" hidden>
@@ -361,7 +368,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.1.1';
+  var APP_VERSION = 'v1.2';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
