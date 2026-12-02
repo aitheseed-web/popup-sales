@@ -212,7 +212,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.2</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.3</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -232,7 +232,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.2</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.3</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -368,7 +368,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.2';
+  var APP_VERSION = 'v1.3';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1063,6 +1063,29 @@
   function textOf_(result){
     return (result && result.data && result.data.text) ? result.data.text : '';
   }
+  // ---- 読み取り辞書の先読み ----
+  // 日本語の学習データは十数MBあり、初回の撮影時にダウンロードされる。
+  // そのため、何も手を打たないと「1枚目だけ極端に遅い」という状態になる。
+  // iPhoneは一定期間アクセスのないサイトの保存データを自動で消すため、
+  // イベントごとに初日の1枚目で必ずこれが起きる。
+  // そこで、アプリを開いた直後に裏で読み込んでおき、撮影時には済んでいる状態にする。
+  // 撮影時の処理には一切手を加えない（過去にそこを触って不具合を出しているため）。
+  var ocrPreloadStarted_ = false;   // 1回の表示につき1度だけ
+  var ocrRunning_ = false;          // 撮影の読み取り中は先読みしない
+  function preloadOcrDictionary_(){
+    if (ocrPreloadStarted_) return;
+    if (typeof Tesseract === 'undefined') return;
+    ocrPreloadStarted_ = true;
+    // 起動直後は一覧の取得と描画が走っているので、少し待ってから始める
+    setTimeout(function(){
+      if (ocrRunning_) return;   // 先に撮影が始まっていたら何もしない
+      try{
+        createOcrWorker_('general').then(function(worker){
+          return worker.terminate();
+        }).then(function(){}, function(){});
+      }catch(err){ /* 先読みの失敗は、本来の動作に影響させない */ }
+    }, 1500);
+  }
   // エンジンは1枚の写真の中でだけ使い、撮影が終わったら必ず解放する。
   //
   // v20・v21では日本語エンジンを撮影をまたいで持ち続けるようにしたが、実機で
@@ -1150,6 +1173,7 @@
     }
     hideOcrResult();
     clearPreviousAutoFill_();   // 前の写真の読み取り結果を残さない
+    ocrRunning_ = true;
     document.getElementById('tagphoto-open').disabled = true;
     document.getElementById('scan-open').disabled = true;
 
@@ -1292,6 +1316,7 @@
       })
       .then(function(){
         stopTick();
+        ocrRunning_ = false;
         document.getElementById('tagphoto-open').disabled = false;
         document.getElementById('scan-open').disabled = false;
       });
@@ -1347,6 +1372,7 @@
     refreshEntries(true);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function(){ refreshEntries(false); }, POLL_MS);
+    preloadOcrDictionary_();
   }
 
   // ---- 店舗の切り替え（POPUPが終わって次の店に移るとき） ----
