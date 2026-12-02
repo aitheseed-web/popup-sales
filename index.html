@@ -199,7 +199,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.3</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.4</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -219,7 +219,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.3</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.4</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -353,7 +353,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.0.3';
+  var APP_VERSION = 'v1.0.4';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -671,10 +671,23 @@
     }
     return null;
   }
+  // 直前の撮影でアプリが自動入力した値を覚えておく。
+  // 続けて別のタグを撮ったとき、前の値が残っていると
+  // 「空のときだけ入力する」仕組みのせいで新しい値が入らず、
+  // 「入力しました」と出るのに中身が前のまま、という状態になるため。
+  var lastAutoFilled_ = {};
+  // 手で直した値は消さない。アプリが入れた値のままのものだけを消す。
+  function clearPreviousAutoFill_(){
+    Object.keys(lastAutoFilled_).forEach(function(id){
+      var el = document.getElementById(id);
+      if (el && el.value === lastAutoFilled_[id]) el.value = '';
+    });
+    lastAutoFilled_ = {};
+  }
   function fillFieldIfEmpty(id, value){
     if (!value) return false;
     var el = document.getElementById(id);
-    if (el && !el.value.trim()){ el.value = value; return true; }
+    if (el && !el.value.trim()){ el.value = value; lastAutoFilled_[id] = value; return true; }
     return false;
   }
   // ---- 画像の前処理（拡大・シャープ化・二値化） ----
@@ -838,12 +851,13 @@
     if (band){
       var barh = Math.max(1, band.bottom - band.top);
       wins.push({ y0: band.bottom - barh*0.02, y1: band.bottom + barh*0.50 });
-      wins.push({ y0: band.bottom - barh*0.05, y1: band.bottom + barh*0.70 });
       wins.push({ y0: band.bottom - barh*0.10, y1: band.bottom + barh*0.60 });
-      wins.push({ y0: band.top - barh*0.10, y1: band.bottom + barh*0.80 });
     }
     wins.push({ y0: h*0.75, y1: h });      // 写真下部（従来の固定範囲。実機の写真で有効だった）
-    wins.push({ y0: h*0.70, y1: h*0.95 });
+    // 以前は6通り試していたが、1通りごとに数秒かかるため、
+    // 失敗したときに1枚で60秒近くかかっていた。
+    // バーコードが読めないタグは「バーコードをスキャン」か手入力に回したほうが速いので、
+    // ここでは可能性の高い3通りまでに絞る。
     return wins;
   }
   function cropCanvas_(img, y0, y1, targetWidth, binarize){
@@ -1109,6 +1123,7 @@
       return;
     }
     hideOcrResult();
+    clearPreviousAutoFill_();   // 前の写真の読み取り結果を残さない
     document.getElementById('tagphoto-open').disabled = true;
     document.getElementById('scan-open').disabled = true;
 
