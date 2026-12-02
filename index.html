@@ -199,7 +199,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.1</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.2</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -219,7 +219,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.1</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.2</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -353,7 +353,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.0.1';
+  var APP_VERSION = 'v1.0.2';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -752,9 +752,17 @@
     ctx.putImageData(imgData, 0, 0);
     return canvas;
   }
+  // canvasは使い終わったら必ず幅・高さを0にして解放する。
+  // iOSはページ全体で使えるcanvasメモリに上限があり、解放しないまま
+  // 何枚も処理すると、2枚目以降で極端に遅くなる・途中で止まることがある。
+  // （12メガピクセルの写真1枚で約48MBを占めるため、数枚で上限に達する）
+  function releaseCanvas_(canvas){
+    try{ canvas.width = 0; canvas.height = 0; }catch(e){}
+  }
   function canvasToBlob_(canvas){
     return new Promise(function(resolve, reject){
       canvas.toBlob(function(blob){
+        releaseCanvas_(canvas);
         if (blob) resolve(blob); else reject(new Error('toBlob failed'));
       }, 'image/png');
     });
@@ -810,6 +818,7 @@
         }
         sm[y2] = n ? s/n : 0;
       }
+      releaseCanvas_(c);
       var peak=0, peakIdx=0;
       for (var y3=0;y3<h;y3++){ if (sm[y3]>peak){ peak=sm[y3]; peakIdx=y3; } }
       if (peak <= 0) return null;
