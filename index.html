@@ -904,28 +904,41 @@
     canvas.getContext('2d').drawImage(img, 0, 0, dw, dh);
     return canvasToFile_(canvas, name);
   }
+  // バーコードの帯だけを切り出し、指定の幅に合わせる（cropCanvas_ と違い縮小もする）。
+  // バーコード解読は、対象が画面いっぱいに写っていて、かつ解像度が高すぎないときに
+  // 最も成功しやすい。切り出し＋縮小は、その両方を同時に満たす。
+  function barcodeCropFile_(img, band, targetWidth, name){
+    if (!band) return Promise.resolve(null);
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    var barh = Math.max(1, band.bottom - band.top);
+    var sy = Math.max(0, Math.round(band.top - barh*0.6));
+    var sh = Math.max(1, Math.min(h - sy, Math.round((band.bottom + barh*1.0) - sy)));
+    var scale = targetWidth/w;
+    var dw = Math.max(1, Math.round(w*scale)), dh = Math.max(1, Math.round(sh*scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = dw; canvas.height = dh;
+    canvas.getContext('2d').drawImage(img, 0, sy, w, sh, 0, 0, dw, dh);
+    return canvasToFile_(canvas, name);
+  }
   function decodeBarcodeFromPhoto_(file, img){
-    // 解読は「縮小した写真 → 写真そのまま → バーコード付近の切り出し」の順に試す。
-    // 縮小を先に試すのは、スマホの高解像度写真（3024px前後）のままだと
-    // 解読に失敗することが多いため。実機で撮影した縦型・横型タグで検証したところ、
-    // フル解像度では両方とも解読できず、長辺1200px・2000pxではどちらも確実に解読できた。
-    // ここで解読できれば、時間のかかる数字OCRの処理をすべて省けるため、速度にも効く。
+    // 解読を試す順番。実機で撮影したタグ写真で検証した結果にもとづく。
+    //   1) バーコード帯を切り出して幅1200に縮小   … 最も成功率が高い
+    //   2) 同じく幅800
+    //   3) 写真全体を長辺1200に縮小
+    //   4) 写真全体を長辺2000に縮小
+    //   5) 写真そのまま（従来の処理。高解像度のままでは解読できないことが多い）
+    // スマホ写真は3024px前後あり、そのまま渡すと縦型・横型どちらのタグも解読できない。
+    // 縮小すると、いずれも0.1秒以内で確実に解読できる。
+    // ここで解読できれば、時間のかかる数字OCRをすべて省けるため、速度にも大きく効く。
+    var band = img ? findBarcodeBand_(img) : null;
     var attempts = [];
     if (img){
+      attempts.push(function(){ return barcodeCropFile_(img, band, 1200, 'bc-band1200.png'); });
+      attempts.push(function(){ return barcodeCropFile_(img, band, 800,  'bc-band800.png'); });
       attempts.push(function(){ return scaledFile_(img, 1200, 'bc1200.png'); });
       attempts.push(function(){ return scaledFile_(img, 2000, 'bc2000.png'); });
     }
     attempts.push(function(){ return Promise.resolve(file); });
-    if (img){
-      // それでも駄目なときだけ、バーコード付近を切り出して拡大する（従来の処理）
-      attempts.push(function(){
-        var band = findBarcodeBand_(img);
-        if (!band) return Promise.resolve(null);
-        var barh = Math.max(1, band.bottom - band.top);
-        var canvas = cropCanvas_(img, band.top - barh*0.6, band.bottom + barh*1.0, 1600, false);
-        return canvasToFile_(canvas, 'barcode.png');
-      });
-    }
     var step = function(i){
       if (i >= attempts.length) return Promise.resolve('');
       return Promise.resolve().then(attempts[i]).then(function(f){
