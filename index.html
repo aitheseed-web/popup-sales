@@ -205,7 +205,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.1</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.1.1</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -225,7 +225,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.1</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.1.1</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -234,7 +234,7 @@
       <div class="totals-cell amount"><div class="label">合計金額（税抜）</div><div class="value mono" id="total-amount">¥0</div><div class="value-sub mono" id="total-amount-incl">税込¥0</div></div>
     </div>
     <div class="screen-nav">
-      <button type="button" class="screen-nav-btn active" id="nav-add">追加する</button>
+      <button type="button" class="screen-nav-btn active" id="nav-add">入力</button>
       <button type="button" class="screen-nav-btn" id="nav-list">一覧・編集</button>
     </div>
   </div>
@@ -242,7 +242,7 @@
   <div class="content">
     <div class="screen" id="screen-add">
     <div class="card" id="add-panel">
-      <h2>売れた商品を追加</h2>
+      <h2>売れた商品を入力</h2>
       <!-- タグ撮影が主、バーコードスキャンが従。1枚撮れば全項目が入るため、
            ふだんはタグ撮影だけを使ってもらう。スキャンは読み取れなかったときの手段。 -->
       <button type="button" class="scan-btn scan-btn-main" id="tagphoto-open">
@@ -311,7 +311,7 @@
         </div>
       </div>
 
-      <button type="button" class="add-btn" id="add-btn" disabled>追加する</button>
+      <button type="button" class="add-btn" id="add-btn" disabled>この内容で登録する</button>
     </div>
     </div>
 
@@ -361,7 +361,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.1';
+  var APP_VERSION = 'v1.1.1';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1762,7 +1762,7 @@
 
   function setBusy(b){
     var btn = document.getElementById('add-btn');
-    btn.textContent = b ? '保存中…' : '追加する';
+    btn.textContent = b ? '保存中…' : 'この内容で登録する';
     if (b) btn.disabled = true; else updateAddButtonState();
   }
 
@@ -1818,7 +1818,7 @@
         hideOcrResult();
         currentQty = 1; renderQty();
         showToast('追加しました', 'good');
-        // 次の商品をすぐ入力できるよう、画面の一番上（「売れた商品を追加」）まで戻す
+        // 次の商品をすぐ入力できるよう、画面の一番上（「売れた商品を入力」）まで戻す
         scrollToAddPanelTop_();
         // サーバーへの反映を待たず、まずその場で一覧・合計に反映する
         // （通信が遅い/一時的に失敗しても、追加した内容がすぐ画面に見えるようにするため）
