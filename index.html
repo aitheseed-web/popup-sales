@@ -199,7 +199,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.0.1</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -219,7 +219,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.0.1</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -353,7 +353,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.0';
+  var APP_VERSION = 'v1.0.1';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -894,19 +894,48 @@
       }catch(err){ done(''); }
     });
   }
+  // 写真全体を指定の長辺まで縮小したファイルを作る（拡大はしない）
+  function scaledFile_(img, longSide, name){
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    var scale = Math.min(1, longSide/Math.max(w, h));
+    var dw = Math.max(1, Math.round(w*scale)), dh = Math.max(1, Math.round(h*scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = dw; canvas.height = dh;
+    canvas.getContext('2d').drawImage(img, 0, 0, dw, dh);
+    return canvasToFile_(canvas, name);
+  }
   function decodeBarcodeFromPhoto_(file, img){
-    // 1) 写真そのまま → 2) バーコード付近を切り出して拡大、の順に試す
-    return decodeBarcodeOnce_(file).then(function(v){
-      if (janLooksValid(v)) return v;
-      if (!img) return '';
-      var band = findBarcodeBand_(img);
-      if (!band) return '';
-      var barh = Math.max(1, band.bottom - band.top);
-      var canvas = cropCanvas_(img, band.top - barh*0.6, band.bottom + barh*1.0, 1600, false);
-      return canvasToFile_(canvas, 'barcode.png').then(function(f){
-        return decodeBarcodeOnce_(f);
-      }).catch(function(){ return ''; });
-    }).catch(function(){ return ''; });
+    // 解読は「縮小した写真 → 写真そのまま → バーコード付近の切り出し」の順に試す。
+    // 縮小を先に試すのは、スマホの高解像度写真（3024px前後）のままだと
+    // 解読に失敗することが多いため。実機で撮影した縦型・横型タグで検証したところ、
+    // フル解像度では両方とも解読できず、長辺1200px・2000pxではどちらも確実に解読できた。
+    // ここで解読できれば、時間のかかる数字OCRの処理をすべて省けるため、速度にも効く。
+    var attempts = [];
+    if (img){
+      attempts.push(function(){ return scaledFile_(img, 1200, 'bc1200.png'); });
+      attempts.push(function(){ return scaledFile_(img, 2000, 'bc2000.png'); });
+    }
+    attempts.push(function(){ return Promise.resolve(file); });
+    if (img){
+      // それでも駄目なときだけ、バーコード付近を切り出して拡大する（従来の処理）
+      attempts.push(function(){
+        var band = findBarcodeBand_(img);
+        if (!band) return Promise.resolve(null);
+        var barh = Math.max(1, band.bottom - band.top);
+        var canvas = cropCanvas_(img, band.top - barh*0.6, band.bottom + barh*1.0, 1600, false);
+        return canvasToFile_(canvas, 'barcode.png');
+      });
+    }
+    var step = function(i){
+      if (i >= attempts.length) return Promise.resolve('');
+      return Promise.resolve().then(attempts[i]).then(function(f){
+        if (!f) return step(i+1);
+        return decodeBarcodeOnce_(f).then(function(v){
+          return janLooksValid(v) ? v : step(i+1);
+        });
+      }).catch(function(){ return step(i+1); });
+    };
+    return step(0);
   }
   // 切り出した画像にはバーコードの縞模様も入るため、OCRはそれを数字の羅列として
   // 読み取ってしまう（「8」「5」「0」…と1桁ずつ並ぶ結果になる）。
@@ -1118,6 +1147,14 @@
         // バーコードを解読できた場合はその値を使う（OCRの数字読み取りより正確なため）
         var jan = janLooksValid(janResult.jan) ? janResult.jan : '';
         var janSource = jan ? (janResult.decoded ? 'decoded' : 'ocr') : '';
+        // バーコード側で決まらなかったときは、写真全体の読み取り結果から拾い直す。
+        // バーコードの下の数字はタグ全体にも写っているため、数字専用エンジンが
+        // 1桁誤っても、全体側だけは正しく読めていることがある。
+        // 採用するのはチェックデジットが合ったものだけなので、誤った値は入らない。
+        if (!jan){
+          var janFromGeneral = extractJanFromText(text);
+          if (janLooksValid(janFromGeneral)){ jan = janFromGeneral; janSource = 'general'; }
+        }
 
         // 参考表示は「読み取れた意味のある内容」だけにする。
         // バーコードの縞模様をOCRが数字として読んだノイズは表示しない。
@@ -1127,6 +1164,8 @@
           refLines.push('（バーコード解読）' + jan);
         } else if (janSource === 'ocr'){
           refLines.push('（バーコードの数字を読み取り）' + jan);
+        } else if (janSource === 'general'){
+          refLines.push('（タグ全体の文字から読み取り）' + jan);
         } else {
           var rejected = (janResult.candidates || []).filter(function(c){ return c !== jan; });
           if (rejected.length){
