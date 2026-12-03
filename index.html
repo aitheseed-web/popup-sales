@@ -227,7 +227,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.4</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.5</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -247,7 +247,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.4</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.5</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -405,7 +405,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.4';
+  var APP_VERSION = 'v1.5';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1208,7 +1208,7 @@
   }
   // 写真1枚を読み取って、入力欄に反映する。
   // その場の撮影からも、撮りためた写真の取り込みからも、ここを通る。
-  function processTagPhoto(file){
+  function processTagPhoto(file, onDone){
     if (typeof Tesseract === 'undefined'){
       setOcrStatus('読み取り機能を読み込めませんでした。手入力をご利用ください。', 'bad');
       return;
@@ -1361,6 +1361,7 @@
         ocrRunning_ = false;
         document.getElementById('tagphoto-open').disabled = false;
         document.getElementById('scan-open').disabled = false;
+        if (onDone) onDone();
       });
   }
 
@@ -1382,6 +1383,21 @@
   var batchPending_ = null;  // 確認画面で待っている写真
   var batchFallbackDate_ = null;  // 撮影日が読めなかったときに使う日
   var batchForceDate_ = false;    // 撮影日を使わず、指定した日にまとめる
+  var batchAuto_ = true;          // 1枚ずつ確認せず、読めたものは自動で登録する
+  var batchFailed_ = 0;           // 読み取れなかった枚数
+  var batchFailedItems_ = [];     // 読み取れなかった写真（あとで1枚ずつ入力するため）
+  var batchPaused_ = false;       // 通信エラーなどで止まっている
+
+  // 百貨店の売り場はネットが遅いことが多い。取り込み中は通信を最小限にする。
+  // 写真そのものは送っていない（読み取りは端末の中で完結する）が、
+  // 一覧の取り直しは1件ごとに往復が発生し、件数が増えるほど重くなるため。
+  function pauseBatchPolling_(){
+    if (pollTimer){ clearInterval(pollTimer); pollTimer = null; }
+  }
+  function resumeBatchPolling_(){
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(function(){ refreshEntries(false); }, POLL_MS);
+  }
 
   // 写真を見分けるための印。
   // ファイル名や日時は、iPhoneの取り込み方によって変わることがある（HEICがJPEGに
@@ -1517,10 +1533,17 @@
     if (unknown) html += '<li><span>撮影日が読めなかった分</span><b>' + unknown + '枚</b></li>';
     html += '</ul>';
 
+    if (fresh.length >= 25){
+      // 1枚あたり読み取り数秒＋確認の操作。おおよその見当をつけてもらう。
+      var mins = Math.max(1, Math.round(fresh.length * 10 / 60));
+      html += '<p class="batch-warn">' + fresh.length + '枚あります。すべて終えるまで' + mins
+        + '分ほどかかります。途中でやめても、登録した分は残ります。</p>';
+    }
     if (!fresh.length){
       html += '<p class="batch-warn">選んだ写真は、すべて登録済みです。</p>';
     } else if (dates.length && !unknown){
-      html += '<p class="batch-count">それぞれ撮影した日の売上として登録します。</p>';
+      html += '<p class="batch-count">それぞれ撮影した日の売上として、まとめて登録します。'
+        + '登録後に「一覧・編集」で確認・修正できます。</p>';
     } else if (unknown){
       html += '<p class="batch-count">撮影日が読めなかった分は、下で選んだ日の売上になります。</p>';
     }
@@ -1544,8 +1567,10 @@
     batchPending_ = null;
     batchTotal_ = batchQueue_.length;
     batchIndex_ = 0; batchAdded_ = 0; batchSkipped_ = 0; batchCurrent_ = null;
+    batchFailed_ = 0; batchFailedItems_ = []; batchPaused_ = false; batchAuto_ = true;
     if (!batchTotal_) return;
     editingId = null;
+    pauseBatchPolling_();
     render();
     setScreen('add');
     feedNextBatchPhoto();
@@ -1553,7 +1578,7 @@
 
   function feedNextBatchPhoto(){
     batchCurrent_ = null;
-    if (!batchQueue_.length){ renderBatchBar(); return; }
+    if (!batchQueue_.length){ resumeBatchPolling_(); renderBatchBar(); return; }
     var it = batchQueue_.shift();
     batchCurrent_ = it;
     batchIndex_++;
@@ -1562,40 +1587,116 @@
     var d = (!batchForceDate_ && it.shot) ? it.shot : batchFallbackDate_;
     if (d && d !== selectedDate){ selectedDate = d; render(); }
     renderBatchBar();
-    scrollToAddPanelTop_();
-    processTagPhoto(it.file);
+    if (!batchAuto_) scrollToAddPanelTop_();
+    processTagPhoto(it.file, batchAuto_ ? onBatchPhotoRead_ : null);
+  }
+
+  // 自動取り込み：読み取りが終わった直後に呼ばれる。
+  // 必要な項目（JANコードと税抜単価）がそろっていれば、そのまま登録して次へ進む。
+  // そろわなければ登録せず、あとで1枚ずつ入力できるように控えておく。
+  // 登録しなかった写真は「登録済み」にしないので、選び直せばまた出てくる。
+  function onBatchPhotoRead_(){
+    if (!batchCurrent_ || batchPaused_) return;
+    var jan = document.getElementById('jan-input').value.trim();
+    var excl = document.getElementById('price-excl-input').value.trim();
+    if (janLooksValid(jan) && Number(excl) > 0){
+      handleAddClick();          // 成功するとこの中から次の写真へ進む
+      return;
+    }
+    batchFailed_++;
+    batchFailedItems_.push(batchCurrent_);
+    clearAddFormForBatch_();
+    feedNextBatchPhoto();
+  }
+
+  // 通信に失敗したときは止める。黙って先に進むと、どこまで登録できたか分からなくなる。
+  function pauseBatch_(msg){
+    if (!batchTotal_ || !batchCurrent_) return;
+    batchPaused_ = true;
+    batchQueue_.unshift(batchCurrent_);   // いまの1枚を先頭に戻す
+    batchCurrent_ = null;
+    batchIndex_ = Math.max(0, batchIndex_ - 1);
+    renderBatchBar(msg);
+  }
+
+  // 読み取れなかった写真だけを、1枚ずつ確認しながら入力する
+  function startFailedPass_(){
+    if (!batchFailedItems_.length) return;
+    batchQueue_ = batchFailedItems_.slice();
+    batchFailedItems_ = [];
+    batchTotal_ = batchQueue_.length;
+    batchIndex_ = 0; batchAdded_ = 0; batchSkipped_ = 0; batchFailed_ = 0;
+    batchAuto_ = false; batchPaused_ = false;
+    pauseBatchPolling_();
+    setScreen('add');
+    feedNextBatchPhoto();
   }
 
   function endBatch(){
+    resumeBatchPolling_();
+    refreshEntries(false);
     batchQueue_ = []; batchCurrent_ = null;
     batchIndex_ = 0; batchTotal_ = 0; batchAdded_ = 0; batchSkipped_ = 0;
     renderBatchBar();
   }
 
-  function renderBatchBar(){
+  function renderBatchBar(pauseMsg){
     var bar = document.getElementById('batch-bar');
     if (!bar) return;
+    // 取り込み中に、もう一度「撮りためた写真から入力」を押せてしまうと話がこじれる
+    var openBtn = document.getElementById('batch-open');
+    if (openBtn) openBtn.disabled = !!(batchTotal_ && batchCurrent_);
     if (!batchTotal_){ bar.hidden = true; bar.innerHTML = ''; return; }
     bar.hidden = false;
+    if (batchPaused_){
+      bar.innerHTML = '<h4>取り込みを中断しました</h4>'
+        + '<p class="batch-count">' + escapeHtml(pauseMsg || '通信に失敗しました。')
+        + '　ここまでに' + batchAdded_ + '枚を登録しました。残り' + batchQueue_.length + '枚です。</p>'
+        + '<div class="batch-actions">'
+        + '<button type="button" id="batch-resume">続きから再開する</button>'
+        + '<button type="button" id="batch-stop">やめる</button></div>';
+      document.getElementById('batch-resume').addEventListener('click', function(){
+        batchPaused_ = false; feedNextBatchPhoto();
+      });
+      document.getElementById('batch-stop').addEventListener('click', function(){
+        clearAddFormForBatch_(); endBatch();
+      });
+      return;
+    }
     if (!batchCurrent_){
       // 全部終わったあとのまとめ
       var msg = batchAdded_ + '枚を登録しました。';
+      if (batchFailed_) msg += batchFailed_ + '枚は読み取れませんでした。';
       if (batchSkipped_) msg += 'とばした' + batchSkipped_ + '枚は、次に選んだときにまた出てきます。';
+      if (batchAdded_) msg += '内容は「一覧・編集」で確認・修正できます。';
       bar.innerHTML = '<h4>取り込みが終わりました</h4>'
         + '<p class="batch-count">' + escapeHtml(msg) + '</p>'
-        + '<div class="batch-actions"><button type="button" id="batch-finish">閉じる</button></div>';
+        + '<div class="batch-actions">'
+        + (batchFailedItems_.length ? '<button type="button" id="batch-failed">読めなかった' + batchFailedItems_.length + '枚を入力する</button>' : '')
+        + '<button type="button" id="batch-finish">閉じる</button></div>';
+      if (batchFailedItems_.length){
+        document.getElementById('batch-failed').addEventListener('click', startFailedPass_);
+      }
       document.getElementById('batch-finish').addEventListener('click', endBatch);
       return;
     }
-    bar.innerHTML = '<h4>撮りためた写真から入力中</h4>'
-      + '<p class="batch-count">' + batchIndex_ + '枚目 / ' + batchTotal_ + '枚　'
-      + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上　'
-      + escapeHtml(batchCurrent_.file.name || '') + '</p>'
+    var head = batchAuto_ ? '写真を読み取っています' : '読めなかった写真を1枚ずつ入力';
+    var sub = batchIndex_ + '枚目 / ' + batchTotal_ + '枚　'
+      + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上';
+    if (batchAuto_){
+      sub += '<br>登録 ' + batchAdded_ + '枚';
+      if (batchFailed_) sub += '　読み取れず ' + batchFailed_ + '枚';
+      sub += '<br>終わるまで画面を消さないでください。';
+    } else {
+      sub += '　' + escapeHtml(batchCurrent_.file.name || '');
+    }
+    bar.innerHTML = '<h4>' + head + '</h4>'
+      + '<p class="batch-count">' + sub + '</p>'
       + '<div class="batch-actions">'
-      + '<button type="button" id="batch-skip">この写真はとばす</button>'
+      + (batchAuto_ ? '' : '<button type="button" id="batch-skip">この写真はとばす</button>')
       + '<button type="button" id="batch-stop">取り込みをやめる</button>'
       + '</div>';
-    document.getElementById('batch-skip').addEventListener('click', function(){
+    if (!batchAuto_) document.getElementById('batch-skip').addEventListener('click', function(){
       batchSkipped_++;
       clearAddFormForBatch_();
       feedNextBatchPhoto();
@@ -2128,6 +2229,7 @@
         setBusy(false);
         if (json.error === 'invalid_pin'){ handlePinRejected(); return; }
         showToast('保存に失敗しました', 'bad');
+        if (batchAuto_) pauseBatch_('保存に失敗しました。');
         return;
       }
       // ここから先は「保存が成功したあとの画面更新」。
@@ -2158,15 +2260,23 @@
       }
       // 撮りためた写真を取り込み中なら、登録できた写真を記録して次の1枚へ進む。
       // 記録するのは「登録できたもの」だけ。とばした写真は次回また候補に出る。
-      if (batchCurrent_){
+      var inBatch = !!batchCurrent_;
+      if (inBatch){
         markBatchSeen_(batchCurrent_.fp);
         batchAdded_++;
         feedNextBatchPhoto();
       }
-      refreshEntries(false).then(function(){ setBusy(false); });
+      if (inBatch && batchCurrent_){
+        // まだ次の写真がある。登録した内容はすでに画面へ反映済みなので、
+        // ここで一覧を取り直さない（遅い回線では1件ごとの往復が積み上がるため）。
+        setBusy(false);
+      } else {
+        refreshEntries(false).then(function(){ setBusy(false); });
+      }
     }).catch(function(err){
       setBusy(false);
       showToast(describeApiError(err), 'bad');
+      if (batchAuto_) pauseBatch_(describeApiError(err));
     });
   }
 
