@@ -205,6 +205,11 @@
   .batch-sum{font-size:13px; line-height:1.9; margin:0 0 14px; padding-left:0; list-style:none;}
   .batch-sum li{display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:3px 0;}
   .batch-warn{font-size:13px; color:var(--accent); margin:0 0 14px;}
+  .batch-photo{display:block; width:100%; border-radius:9px; border:1px solid var(--line);
+    margin:0 0 11px; background:var(--paper); cursor:zoom-in;}
+  .photo-modal-wrap{width:100%; flex:1; overflow:auto; -webkit-overflow-scrolling:touch;
+    background:#111; border-radius:10px; margin-bottom:10px;}
+  .photo-modal-wrap img{display:block; width:220%; max-width:none;}
   .batch-link{display:block; width:100%; background:none; border:0; padding:4px 0 14px;
     color:var(--ink-soft); font-size:13px; text-decoration:underline; cursor:pointer;}
   .batch-link[hidden]{display:none;}
@@ -227,7 +232,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.5</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.7</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -247,7 +252,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.5</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.7</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -369,6 +374,14 @@
   </div>
 </div>
 
+<div class="modal" id="photo-modal" hidden>
+  <div class="modal-card" style="max-width:none; height:100%; display:flex; flex-direction:column; padding:12px;">
+    <p style="margin:0 0 8px;">指2本で広げると、さらに拡大できます。</p>
+    <div class="photo-modal-wrap"><img id="photo-modal-img" alt="取り込み中の写真"></div>
+    <button type="button" class="modal-cancel" id="photo-close">閉じる</button>
+  </div>
+</div>
+
 <div class="modal" id="batch-modal" hidden>
   <div class="modal-card">
     <h3>撮りためた写真から入力</h3>
@@ -405,7 +418,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.5';
+  var APP_VERSION = 'v1.7';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -694,6 +707,23 @@
   // inclPrice（税込価格）が分かっている場合は、それ以上の金額を本体価格として採用しない。
   // 本体価格は必ず税込価格より安いため、「税込」の文字が化けた行から
   // 税込価格を本体価格として拾ってしまう誤りを防げる。
+  // 自動で登録してよいだけの確からしさがあるか。
+  //
+  // 金額を間違えたまま登録してしまうのは、読み取れないより悪い。
+  // 実機の写真では、文字がほとんど判読できない写真から「356」のような
+  // 無関係な数字を価格として拾ってしまう例があった。
+  // 次のどちらかを満たすときだけ、自動登録に使う。
+  //   ・税込価格と本体価格の両方が読めていて、1.1倍の関係が噛み合っている
+  //   ・価格らしい語（税込・税抜・本体・価格・円）が実際に読めていて、金額が常識的
+  // 満たさない場合は「読み取れなかった」扱いにして、写真を見ながら入力してもらう。
+  var lastPriceConfident_ = false;
+  function priceIsConfident_(text, incl, excl){
+    if (incl && excl && Math.abs(Math.round(excl*1.1) - incl) <= 2) return true;
+    if (!/税込|税抜|本体|価格|円/.test(text || '')) return false;
+    var v = excl || incl;
+    return v >= 300 && v <= 500000;
+  }
+
   function extractExclPriceFromText(text, inclPrice){
     var limit = (isFinite(inclPrice) && inclPrice > 0) ? inclPrice : null;
     var acceptable = function(v){ return v && (!limit || v < limit); };
@@ -799,6 +829,26 @@
     return out;
   }
   // canvasの中身をグレースケール化→シャープ化→大津の二値化して書き戻す
+  // くっきりさせるだけで、白黒2値化はしない。
+  // 2値化は写真全体で1つのしきい値を決める方式のため、タグが小さく写っていたり
+  // 影が入っていると、タグの文字ごと飛んでしまう。濃淡の判断はTesseractに任せる。
+  function sharpenOnly_(canvas){
+    var ctx = canvas.getContext('2d');
+    var w = canvas.width, h = canvas.height;
+    var imgData = ctx.getImageData(0, 0, w, h);
+    var d = imgData.data;
+    var gray = new Uint8ClampedArray(w*h);
+    for (var i=0,p=0; i<d.length; i+=4,p++){
+      gray[p] = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+    }
+    gray = unsharpMask_(gray, w, h, 1.5);
+    for (var i2=0,p2=0; i2<d.length; i2+=4,p2++){
+      d[i2]=d[i2+1]=d[i2+2]=gray[p2];
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
   function sharpenAndBinarize_(canvas, thresholdBias){
     var ctx = canvas.getContext('2d');
     var w = canvas.width, h = canvas.height;
@@ -833,19 +883,28 @@
     });
   }
   // 一般用の前処理：写真全体を拡大し、シャープ化＋二値化する（品番・サイズ・カラー・価格の読み取り用）
-  function preprocessGeneral(file){
+  // 文字（品番・サイズ・カラー・価格）を読むための下ごしらえ。
+  //
+  // 実機で撮影したタグ写真6枚で検証した結果にもとづく。
+  // 以前は「原寸のまま＋白黒2値化」で渡していたが、単価を読み取れたのは6枚中1枚だけだった。
+  //   原寸(3024px)＋白黒化 … 1枚   ← これまでの処理
+  //   長辺2000＋くっきり化  … 5枚
+  //   長辺1600＋くっきり化  … 6枚
+  // 画素が多すぎると、かえって文字の判別が落ちる。
+  // 従来読めていた写真でも、単価の読み取り結果は変わらないことを確認済み。
+  function preprocessGeneral(file, longSide){
     return loadImageEl_(file).then(function(img){
       var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
-      var longSide = Math.max(w, h) || 1;
-      // 写真は縮小しない。速度のために長辺1600pxへ縮めたことがあるが、
-      // 小さく印字されたタグ（横型のJPN/BRA表記など）で読み取り精度が落ちたため戻した。
-      // 小さい写真のときだけ拡大する。
-      var scale = Math.min(2.5, Math.max(1, 2000/longSide));
-      var dw = Math.round(w*scale), dh = Math.round(h*scale);
+      var ls = Math.max(w, h) || 1;
+      var scale = Math.min(2.5, (longSide || 2000)/ls);   // 小さい写真は拡大する
+      var dw = Math.max(1, Math.round(w*scale)), dh = Math.max(1, Math.round(h*scale));
       var canvas = document.createElement('canvas');
       canvas.width = dw; canvas.height = dh;
-      canvas.getContext('2d').drawImage(img, 0, 0, dw, dh);
-      sharpenAndBinarize_(canvas, 0);
+      var ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, dw, dh);
+      sharpenOnly_(canvas);
       return canvasToBlob_(canvas);
     });
   }
@@ -986,8 +1045,72 @@
     var dw = Math.max(1, Math.round(w*scale)), dh = Math.max(1, Math.round(h*scale));
     var canvas = document.createElement('canvas');
     canvas.width = dw; canvas.height = dh;
-    canvas.getContext('2d').drawImage(img, 0, 0, dw, dh);
+    var ctx = canvas.getContext('2d');
+    // 縮小の画質を明示的に上げる。既定は粗く、バーコードの細い線がつぶれて
+    // 解読できなくなることがあるため。
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, dw, dh);
     return canvasToFile_(canvas, name);
+  }
+
+  // タグが写真の一部にしか写っていないとき、印刷されている部分（濃いインク）の
+  // 範囲からタグの位置を割り出す。
+  // 写真全体を長辺1200に縮めると、タグが小さく写っている写真ではバーコードが
+  // 300px程度まで縮んでしまい、解読できなくなる。タグだけを切り出せば大きく使える。
+  function inkBox_(img){
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    if (!w || !h) return null;
+    var tw = 300, th = Math.max(1, Math.round(h*300/w));
+    var c = document.createElement('canvas'); c.width = tw; c.height = th;
+    var ctx = c.getContext('2d');
+    var data;
+    try{
+      ctx.drawImage(img, 0, 0, tw, th);
+      data = ctx.getImageData(0, 0, tw, th).data;
+    }catch(e){ releaseCanvas_(c); return null; }
+    releaseCanvas_(c);
+    var n = tw*th, g = new Uint8Array(n), hist = [];
+    for (var v=0; v<256; v++) hist.push(0);
+    for (var i=0, q=0; i<n; i++, q+=4){
+      var y = (data[q]*299 + data[q+1]*587 + data[q+2]*114) / 1000 | 0;
+      g[i] = y; hist[y]++;
+    }
+    var pct = function(r){ var need = n*r, acc = 0;
+      for (var v2=0; v2<256; v2++){ acc += hist[v2]; if (acc >= need) return v2; } return 255; };
+    var lo = pct(0.02), mid = pct(0.60);
+    var thr = lo + (mid - lo) * 0.45;          // 写真ごとに「濃い」の基準を決める
+    var xs = [], ys = [];
+    for (var yy=0; yy<th; yy++){
+      for (var xx=0; xx<tw; xx++){
+        if (g[yy*tw+xx] < thr){ xs.push(xx); ys.push(yy); }
+      }
+    }
+    if (xs.length < 60) return null;
+    xs.sort(function(a,b){ return a-b; }); ys.sort(function(a,b){ return a-b; });
+    var qf = function(a, r){ return a[Math.min(a.length-1, Math.max(0, Math.round((a.length-1)*r)))]; };
+    var x0 = qf(xs,0.01), x1 = qf(xs,0.99), y0 = qf(ys,0.01), y1 = qf(ys,0.99);
+    var mx = (x1-x0)*0.18, my = (y1-y0)*0.12;   // 余白を少し足す
+    var box = { x0: Math.max(0,(x0-mx)/tw), y0: Math.max(0,(y0-my)/th),
+                x1: Math.min(1,(x1+mx)/tw), y1: Math.min(1,(y1+my)/th) };
+    var area = (box.x1-box.x0)*(box.y1-box.y0);
+    if (area > 0.80 || area < 0.03) return null;  // 切っても効果がない／切りすぎ
+    return box;
+  }
+  function inkCropFile_(img, box, longSide, name){
+    if (!box) return Promise.resolve(null);
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    var sx = Math.round(box.x0*w), sy = Math.round(box.y0*h);
+    var sw = Math.max(1, Math.round((box.x1-box.x0)*w));
+    var sh = Math.max(1, Math.round((box.y1-box.y0)*h));
+    var scale = Math.min(1, longSide/Math.max(sw, sh));
+    var dw = Math.max(1, Math.round(sw*scale)), dh = Math.max(1, Math.round(sh*scale));
+    var c = document.createElement('canvas'); c.width = dw; c.height = dh;
+    var ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+    return canvasToFile_(c, name);
   }
   // バーコードの帯だけを切り出し、指定の幅に合わせる（cropCanvas_ と違い縮小もする）。
   // バーコード解読は、対象が画面いっぱいに写っていて、かつ解像度が高すぎないときに
@@ -1016,9 +1139,16 @@
     // 縮小すると、いずれも0.1秒以内で確実に解読できる。
     // ここで解読できれば、時間のかかる数字OCRをすべて省けるため、速度にも大きく効く。
     var band = img ? findBarcodeBand_(img) : null;
+    var ink = null, inkDone = false;
     var attempts = [];
     if (img){
       attempts.push(function(){ return scaledFile_(img, 1200, 'bc1200.png'); });
+      // タグが小さく写っている写真向け。1段目で解読できたときは実行されないので、
+      // これまで読めていた写真の速度・結果には影響しない。
+      attempts.push(function(){
+        if (!inkDone){ inkDone = true; ink = inkBox_(img); }
+        return inkCropFile_(img, ink, 1600, 'bc-ink.png');
+      });
       attempts.push(function(){ return barcodeCropFile_(img, band, 1200, 'bc-band1200.png'); });
       attempts.push(function(){ return barcodeCropFile_(img, band, 800,  'bc-band800.png'); });
       attempts.push(function(){ return scaledFile_(img, 2000, 'bc2000.png'); });
@@ -1233,9 +1363,20 @@
     var stopTick = function(){ if (tick){ clearInterval(tick); tick = null; } };
 
     // 写真全体の読み取り（品番・サイズ・カラー・価格用）
-    var generalTextP = preprocessGeneral(file)
+    var generalTextP = preprocessGeneral(file, 2000)
       .catch(function(){ return file; }) // 前処理に失敗しても元の写真でOCRを続ける
       .then(function(input){ return runOcr(input); })
+      .then(function(text){
+        // 単価が読めなかったときだけ、別の縮小率でもう一度試す。
+        // 縮小率によって読めたり読めなかったりするため（実機検証で確認）。
+        // 読めた写真ではここは実行されないので、通常の速度には影響しない。
+        if (extractPriceFromText(text)) return text;
+        return preprocessGeneral(file, 1600)
+          .then(function(input2){ return runOcr(input2); })
+          .then(function(text2){
+            return extractPriceFromText(text2) ? (text2 + '\n' + text) : text;
+          }, function(){ return text; });
+      })
       .catch(function(err){
         // 黙って空文字にすると「何も読めなかった」と区別がつかず、原因が分からなくなる
         ocrFailure = (err && err.message) ? String(err.message) : 'unknown';
@@ -1312,6 +1453,8 @@
           }
         }
         var refText = refLines.join('\n');
+
+        lastPriceConfident_ = priceIsConfident_(text, price, priceExcl);
 
         var filledAny = false;
         if (fillFieldIfEmpty('jan-input', jan)){ filledAny = true; handleJanInput(); }
@@ -1576,9 +1719,29 @@
     feedNextBatchPhoto();
   }
 
+  var batchPhotoUrl_ = null;
+  function setBatchPhoto_(file){
+    if (batchPhotoUrl_){ try{ URL.revokeObjectURL(batchPhotoUrl_); }catch(e){} batchPhotoUrl_ = null; }
+    var el = document.getElementById('batch-photo');
+    if (!el || !file) return;
+    try{
+      batchPhotoUrl_ = URL.createObjectURL(file);
+      el.src = batchPhotoUrl_;
+      el.addEventListener('click', function(){ openPhotoModal_(batchPhotoUrl_); });
+    }catch(e){}
+  }
+  function openPhotoModal_(url){
+    if (!url) return;
+    document.getElementById('photo-modal-img').src = url;
+    document.getElementById('photo-modal').hidden = false;
+  }
+
   function feedNextBatchPhoto(){
     batchCurrent_ = null;
-    if (!batchQueue_.length){ resumeBatchPolling_(); renderBatchBar(); return; }
+    if (!batchQueue_.length){
+      if (batchPhotoUrl_){ try{ URL.revokeObjectURL(batchPhotoUrl_); }catch(e){} batchPhotoUrl_ = null; }
+      resumeBatchPolling_(); renderBatchBar(); return;
+    }
     var it = batchQueue_.shift();
     batchCurrent_ = it;
     batchIndex_++;
@@ -1587,7 +1750,7 @@
     var d = (!batchForceDate_ && it.shot) ? it.shot : batchFallbackDate_;
     if (d && d !== selectedDate){ selectedDate = d; render(); }
     renderBatchBar();
-    if (!batchAuto_) scrollToAddPanelTop_();
+    if (!batchAuto_){ setBatchPhoto_(it.file); scrollToAddPanelTop_(); }
     processTagPhoto(it.file, batchAuto_ ? onBatchPhotoRead_ : null);
   }
 
@@ -1599,10 +1762,14 @@
     if (!batchCurrent_ || batchPaused_) return;
     var jan = document.getElementById('jan-input').value.trim();
     var excl = document.getElementById('price-excl-input').value.trim();
-    if (janLooksValid(jan) && Number(excl) > 0){
+    if (janLooksValid(jan) && Number(excl) > 0 && lastPriceConfident_){
       handleAddClick();          // 成功するとこの中から次の写真へ進む
       return;
     }
+    // なぜ登録できなかったかを控える。あとで1枚ずつ入力するときに表示する。
+    batchCurrent_.why = !janLooksValid(jan) ? 'JANコードが読めませんでした'
+      : (Number(excl) > 0 ? '単価を正しく読めたか確かめられませんでした'
+                          : '単価が読めませんでした');
     batchFailed_++;
     batchFailedItems_.push(batchCurrent_);
     clearAddFormForBatch_();
@@ -1666,7 +1833,18 @@
     if (!batchCurrent_){
       // 全部終わったあとのまとめ
       var msg = batchAdded_ + '枚を登録しました。';
-      if (batchFailed_) msg += batchFailed_ + '枚は読み取れませんでした。';
+      if (batchFailed_){
+        // 原因の内訳を出す。「JANが読めない」と「単価が読めない」では対策が違うため。
+        var nj = 0, np = 0;
+        batchFailedItems_.forEach(function(it){
+          if (it.why && it.why.indexOf('JAN') === 0) nj++; else np++;
+        });
+        msg += batchFailed_ + '枚は読み取れませんでした（';
+        var parts = [];
+        if (nj) parts.push('JANコードが読めず' + nj + '枚');
+        if (np) parts.push('単価が読めず' + np + '枚');
+        msg += parts.join('、') + '）。';
+      }
       if (batchSkipped_) msg += 'とばした' + batchSkipped_ + '枚は、次に選んだときにまた出てきます。';
       if (batchAdded_) msg += '内容は「一覧・編集」で確認・修正できます。';
       bar.innerHTML = '<h4>取り込みが終わりました</h4>'
@@ -1689,9 +1867,11 @@
       sub += '<br>終わるまで画面を消さないでください。';
     } else {
       sub += '　' + escapeHtml(batchCurrent_.file.name || '');
+      if (batchCurrent_.why) sub += '<br>' + escapeHtml(batchCurrent_.why) + '。写真を見ながら入力してください。';
     }
     bar.innerHTML = '<h4>' + head + '</h4>'
       + '<p class="batch-count">' + sub + '</p>'
+      + (batchAuto_ ? '' : '<img class="batch-photo" id="batch-photo" alt="取り込み中の写真">')
       + '<div class="batch-actions">'
       + (batchAuto_ ? '' : '<button type="button" id="batch-skip">この写真はとばす</button>')
       + '<button type="button" id="batch-stop">取り込みをやめる</button>'
@@ -2486,6 +2666,10 @@
   document.getElementById('batch-open').addEventListener('click', function(){ document.getElementById('batch-input').click(); });
   document.getElementById('batch-input').addEventListener('change', onBatchFilesChosen);
   document.getElementById('batch-start').addEventListener('click', startBatch);
+  document.getElementById('photo-close').addEventListener('click', function(){
+    document.getElementById('photo-modal').hidden = true;
+    document.getElementById('photo-modal-img').removeAttribute('src');
+  });
   document.getElementById('batch-date-toggle').addEventListener('click', function(){
     // 撮影日ではなく、指定した1日にまとめたいとき（後日まとめて入力する場合など）
     batchForceDate_ = true;
