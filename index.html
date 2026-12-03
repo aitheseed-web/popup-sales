@@ -193,6 +193,21 @@
   .toast.good{background:var(--good);}
   .toast.bad{background:var(--bad);}
 
+  /* 撮りためた写真の取り込み中に、入力画面の上に出る案内 */
+  .batch-bar{background:var(--surface); border:1px solid var(--line); border-left:5px solid var(--accent);
+    border-radius:12px; padding:13px 15px; margin:0 0 15px;}
+  .batch-bar[hidden]{display:none;}
+  .batch-bar h4{font-size:14px; font-weight:700; margin:0 0 3px;}
+  .batch-bar .batch-count{font-size:13px; color:var(--ink-soft); margin:0 0 11px; word-break:break-all;}
+  .batch-actions{display:flex; gap:8px;}
+  .batch-actions button{flex:1; padding:10px 6px; border-radius:9px; border:1px solid var(--line);
+    background:transparent; color:var(--ink-soft); font-size:13px; font-weight:600; cursor:pointer;}
+  .batch-sum{font-size:13px; line-height:1.9; margin:0 0 14px; padding-left:0; list-style:none;}
+  .batch-sum li{display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:3px 0;}
+  .batch-warn{font-size:13px; color:var(--accent); margin:0 0 14px;}
+  .batch-link{display:block; width:100%; background:none; border:0; padding:4px 0 14px;
+    color:var(--ink-soft); font-size:13px; text-decoration:underline; cursor:pointer;}
+  .batch-link[hidden]{display:none;}
   .modal{position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:40;
     display:flex; align-items:center; justify-content:center; padding:20px;}
   .modal[hidden]{display:none;}
@@ -212,7 +227,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.3</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.4</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -232,7 +247,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.3</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.4</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -252,6 +267,7 @@
       <h2>売れた商品を入力</h2>
       <!-- タグ撮影が主、バーコードスキャンが従。1枚撮れば全項目が入るため、
            ふだんはタグ撮影だけを使ってもらう。スキャンは読み取れなかったときの手段。 -->
+      <div class="batch-bar" id="batch-bar" hidden></div>
       <button type="button" class="scan-btn scan-btn-main" id="tagphoto-open">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.3"/></svg>
         タグ全体を撮影する
@@ -261,6 +277,12 @@
         バーコードだけ読む
       </button>
       <input type="file" accept="image/*" capture="environment" id="tagphoto-input" style="display:none;">
+      <button type="button" class="scan-btn scan-btn-sub" id="batch-open">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="13" height="13" rx="2"/><path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2"/></svg>
+        撮りためた写真から入力
+      </button>
+      <!-- capture を付けない＝カメラではなく写真の選択画面が開く。multiple で複数選べる -->
+      <input type="file" accept="image/*" multiple id="batch-input" style="display:none;">
       <div class="lookup-preview" id="ocr-status"></div>
       <div class="ocr-result" id="ocr-result" hidden>
         <div class="ocr-result-label">
@@ -347,6 +369,21 @@
   </div>
 </div>
 
+<div class="modal" id="batch-modal" hidden>
+  <div class="modal-card">
+    <h3>撮りためた写真から入力</h3>
+    <p>その日に撮った写真を、多めに選んで構いません。すでに登録済みの写真は自動でとばします。</p>
+    <div id="batch-summary"></div>
+    <div class="field" id="batch-date-row" hidden>
+      <label for="batch-date">この写真は、何日の売上ですか</label>
+      <input type="date" id="batch-date">
+    </div>
+    <button type="button" class="batch-link" id="batch-date-toggle" hidden>まとめて別の日の売上にする</button>
+    <button type="button" class="add-btn" id="batch-start">取り込みを始める</button>
+    <button type="button" class="modal-cancel" id="batch-cancel" style="margin-top:9px;">やめる</button>
+  </div>
+</div>
+
 <div class="modal" id="scan-modal" hidden>
   <div class="modal-card">
     <div id="scan-region"></div>
@@ -368,7 +405,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.3';
+  var APP_VERSION = 'v1.4';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1167,6 +1204,11 @@
     var file = ev.target.files && ev.target.files[0];
     ev.target.value = '';
     if (!file) return;
+    processTagPhoto(file);
+  }
+  // 写真1枚を読み取って、入力欄に反映する。
+  // その場の撮影からも、撮りためた写真の取り込みからも、ここを通る。
+  function processTagPhoto(file){
     if (typeof Tesseract === 'undefined'){
       setOcrStatus('読み取り機能を読み込めませんでした。手入力をご利用ください。', 'bad');
       return;
@@ -1320,6 +1362,260 @@
         document.getElementById('tagphoto-open').disabled = false;
         document.getElementById('scan-open').disabled = false;
       });
+  }
+
+  // ===== 撮りためた写真から、あとでまとめて入力する =====
+  // タグをその場で回収できない売り場向け。標準のカメラアプリで撮っておき、
+  // 手が空いたときにまとめて取り込む。お客さまを待たせずに済む。
+  //
+  // いちばん難しいのは「どこからどこまでが未登録の写真か」をスタッフが
+  // 判断できないこと。そこで、登録した写真を端末に記録しておき、
+  // 次に同じ写真が選ばれたら自動でとばす。
+  // スタッフは「その日に撮った写真を多めに選ぶ」だけでよく、二重登録にならない。
+  var BATCH_SEEN_KEY = 'popup_batch_seen';
+  var batchQueue_ = [];      // これから読み取る写真
+  var batchCurrent_ = null;  // いま入力欄に出ている写真
+  var batchIndex_ = 0;       // 何枚目か
+  var batchTotal_ = 0;       // 選んだうち、取り込む枚数
+  var batchAdded_ = 0;       // 実際に登録できた枚数
+  var batchSkipped_ = 0;     // とばした枚数
+  var batchPending_ = null;  // 確認画面で待っている写真
+  var batchFallbackDate_ = null;  // 撮影日が読めなかったときに使う日
+  var batchForceDate_ = false;    // 撮影日を使わず、指定した日にまとめる
+
+  // 写真を見分けるための印。
+  // ファイル名や日時は、iPhoneの取り込み方によって変わることがある（HEICがJPEGに
+  // 変換されると全部 image.jpg になる、日時が取り込んだ時刻になる、など）。
+  // そのため、中身そのもの（先頭と末尾の一部＋サイズ）から印を作る。
+  // 同じ写真なら必ず同じ印になり、違う写真なら必ず違う印になる。
+  function fileFingerprint_(f){
+    return new Promise(function(resolve){
+      var fallback = [f.name || '', f.size || 0, f.lastModified || 0].join('|');
+      try{
+        if (!(window.crypto && crypto.subtle && f.slice)){ resolve(fallback); return; }
+        var head = f.slice(0, 65536);
+        var tail = f.slice(Math.max(0, (f.size || 0) - 65536));
+        var blob = new Blob([head, tail]);
+        var toBuf = blob.arrayBuffer ? blob.arrayBuffer() : new Response(blob).arrayBuffer();
+        toBuf.then(function(buf){ return crypto.subtle.digest('SHA-256', buf); })
+          .then(function(h){
+            var a = Array.prototype.slice.call(new Uint8Array(h, 0, 12));
+            resolve((f.size || 0) + ':' + a.map(function(b){ return ('0' + b.toString(16)).slice(-2); }).join(''));
+          }, function(){ resolve(fallback); });
+      }catch(e){ resolve(fallback); }
+    });
+  }
+  function loadBatchSeen_(){
+    try{ var a = JSON.parse(localStorage.getItem(BATCH_SEEN_KEY) || '[]'); return a.length ? a : []; }
+    catch(e){ return []; }
+  }
+  function markBatchSeen_(k){
+    try{
+      var a = loadBatchSeen_();
+      if (!k || a.indexOf(k) >= 0) return;
+      a.push(k);
+      if (a.length > 800) a = a.slice(a.length - 800);  // 古いものから捨てる
+      localStorage.setItem(BATCH_SEEN_KEY, JSON.stringify(a));
+    }catch(e){ /* 保存できなくても取り込み自体は続けられる */ }
+  }
+
+  // 写真に埋め込まれた撮影日時（EXIFのDateTimeOriginal）を読む。
+  // ファイルの日時はiPhoneの取り込み方で書き換わることがあるが、
+  // 撮影日時は写真そのものに記録されているので、こちらのほうが確実。
+  // 読めなかった場合は null を返し、呼び出し側で今日の日付を使う。
+  function readShotDate_(f){
+    return new Promise(function(resolve){
+      try{
+        // EXIFは写真の先頭付近にあるので、頭の128KBだけ読めば足りる
+        var blob = f.slice(0, 131072);
+        var toBuf = blob.arrayBuffer ? blob.arrayBuffer() : new Response(blob).arrayBuffer();
+        toBuf.then(function(buf){ resolve(parseExifDate_(new DataView(buf))); },
+                   function(){ resolve(null); });
+      }catch(e){ resolve(null); }
+    });
+  }
+  function parseExifDate_(v){
+    try{
+      if (v.byteLength < 16 || v.getUint16(0) !== 0xFFD8) return null;   // JPEGではない
+      var off = 2;
+      while (off + 4 < v.byteLength){
+        if (v.getUint8(off) !== 0xFF) return null;
+        var marker = v.getUint8(off + 1), size = v.getUint16(off + 2);
+        if (marker === 0xE1){                                            // APP1＝Exif
+          var base = off + 4;
+          if (v.getUint32(base) !== 0x45786966) return null;             // "Exif"
+          var tiff = base + 6;
+          var le = v.getUint16(tiff) === 0x4949;                         // バイト順
+          var g16 = function(o){ return v.getUint16(o, le); };
+          var g32 = function(o){ return v.getUint32(o, le); };
+          var ifd0 = tiff + g32(tiff + 4);
+          var n = g16(ifd0), exifIfd = 0;
+          for (var i = 0; i < n; i++){
+            var e = ifd0 + 2 + i * 12;
+            if (g16(e) === 0x8769) exifIfd = tiff + g32(e + 8);           // ExifIFDへの入口
+          }
+          if (!exifIfd) return null;
+          var m = g16(exifIfd);
+          for (var j = 0; j < m; j++){
+            var t = exifIfd + 2 + j * 12;
+            var tag = g16(t);
+            if (tag === 0x9003 || tag === 0x9004){                        // 撮影日時／デジタル化日時
+              var str = '', p0 = tiff + g32(t + 8);
+              for (var k = 0; k < 10 && p0 + k < v.byteLength; k++) str += String.fromCharCode(v.getUint8(p0 + k));
+              var mm = str.match(/^(\d{4}):(\d{2}):(\d{2})$/);
+              if (mm) return mm[1] + '-' + mm[2] + '-' + mm[3];
+            }
+          }
+          return null;
+        }
+        if (marker === 0xDA) return null;                                 // 画像データに入ったら終わり
+        off += 2 + size;
+      }
+    }catch(e){}
+    return null;
+  }
+
+  function onBatchFilesChosen(ev){
+    var all = Array.prototype.slice.call(ev.target.files || []);
+    ev.target.value = '';
+    if (!all.length) return;
+    document.getElementById('batch-summary').innerHTML = '<p class="batch-count">写真を確認しています…</p>';
+    document.getElementById('batch-start').disabled = true;
+    document.getElementById('batch-modal').hidden = false;
+    Promise.all(all.map(function(f){
+      return Promise.all([fileFingerprint_(f), readShotDate_(f)]).then(function(r){
+        return { file: f, fp: r[0], shot: r[1] };
+      });
+    })).then(function(items){ showBatchSummary_(items); });
+  }
+
+  function showBatchSummary_(items){
+    var all = items;
+    var seen = loadBatchSeen_();
+    var fresh = [], dup = 0;
+    items.forEach(function(it){
+      if (seen.indexOf(it.fp) >= 0) dup++; else fresh.push(it);
+    });
+    // 選んだ順ではなく、撮った順に並べる（売れた順に並ぶので確認しやすい）
+    fresh.sort(function(a, b){ return (a.file.lastModified || 0) - (b.file.lastModified || 0); });
+    batchPending_ = fresh;
+
+    // 撮影日ごとの枚数を数える。撮影日が読めなかった分は「不明」にまとめる。
+    var byDate = {}, unknown = 0;
+    fresh.forEach(function(it){
+      if (it.shot){ byDate[it.shot] = (byDate[it.shot] || 0) + 1; }
+      else { unknown++; }
+    });
+    var dates = Object.keys(byDate).sort();
+
+    var html = '<ul class="batch-sum">'
+      + '<li><span>選んだ写真</span><b>' + all.length + '枚</b></li>';
+    if (dup) html += '<li><span>登録済み（とばします）</span><b>' + dup + '枚</b></li>';
+    dates.forEach(function(d){
+      html += '<li><span>' + escapeHtml(fmtDateLabel(d)) + 'に撮影</span><b>' + byDate[d] + '枚</b></li>';
+    });
+    if (unknown) html += '<li><span>撮影日が読めなかった分</span><b>' + unknown + '枚</b></li>';
+    html += '</ul>';
+
+    if (!fresh.length){
+      html += '<p class="batch-warn">選んだ写真は、すべて登録済みです。</p>';
+    } else if (dates.length && !unknown){
+      html += '<p class="batch-count">それぞれ撮影した日の売上として登録します。</p>';
+    } else if (unknown){
+      html += '<p class="batch-count">撮影日が読めなかった分は、下で選んだ日の売上になります。</p>';
+    }
+    document.getElementById('batch-summary').innerHTML = html;
+    document.getElementById('batch-start').disabled = !fresh.length;
+
+    // 撮影日がすべて読めているときは日付の選択を隠す（スタッフが選ぶ必要がない）。
+    // 読めない分があるときと、「日付を指定する」を押したときだけ出す。
+    var needDate = unknown > 0 || !dates.length;
+    document.getElementById('batch-date').value = (dates.length === 1 ? dates[0] : (selectedDate || todayStr()));
+    document.getElementById('batch-date-row').hidden = !needDate;
+    document.getElementById('batch-date-toggle').hidden = needDate || !fresh.length;
+    batchForceDate_ = false;
+  }
+
+  function startBatch(){
+    var d = normalizeDateValue(document.getElementById('batch-date').value) || todayStr();
+    batchFallbackDate_ = d;
+    document.getElementById('batch-modal').hidden = true;
+    batchQueue_ = batchPending_ || [];
+    batchPending_ = null;
+    batchTotal_ = batchQueue_.length;
+    batchIndex_ = 0; batchAdded_ = 0; batchSkipped_ = 0; batchCurrent_ = null;
+    if (!batchTotal_) return;
+    editingId = null;
+    render();
+    setScreen('add');
+    feedNextBatchPhoto();
+  }
+
+  function feedNextBatchPhoto(){
+    batchCurrent_ = null;
+    if (!batchQueue_.length){ renderBatchBar(); return; }
+    var it = batchQueue_.shift();
+    batchCurrent_ = it;
+    batchIndex_++;
+    // 写真ごとに、その写真を撮った日の売上として登録する。
+    // 撮影日が読めなかった写真と、日付を指定された場合は、指定の日を使う。
+    var d = (!batchForceDate_ && it.shot) ? it.shot : batchFallbackDate_;
+    if (d && d !== selectedDate){ selectedDate = d; render(); }
+    renderBatchBar();
+    scrollToAddPanelTop_();
+    processTagPhoto(it.file);
+  }
+
+  function endBatch(){
+    batchQueue_ = []; batchCurrent_ = null;
+    batchIndex_ = 0; batchTotal_ = 0; batchAdded_ = 0; batchSkipped_ = 0;
+    renderBatchBar();
+  }
+
+  function renderBatchBar(){
+    var bar = document.getElementById('batch-bar');
+    if (!bar) return;
+    if (!batchTotal_){ bar.hidden = true; bar.innerHTML = ''; return; }
+    bar.hidden = false;
+    if (!batchCurrent_){
+      // 全部終わったあとのまとめ
+      var msg = batchAdded_ + '枚を登録しました。';
+      if (batchSkipped_) msg += 'とばした' + batchSkipped_ + '枚は、次に選んだときにまた出てきます。';
+      bar.innerHTML = '<h4>取り込みが終わりました</h4>'
+        + '<p class="batch-count">' + escapeHtml(msg) + '</p>'
+        + '<div class="batch-actions"><button type="button" id="batch-finish">閉じる</button></div>';
+      document.getElementById('batch-finish').addEventListener('click', endBatch);
+      return;
+    }
+    bar.innerHTML = '<h4>撮りためた写真から入力中</h4>'
+      + '<p class="batch-count">' + batchIndex_ + '枚目 / ' + batchTotal_ + '枚　'
+      + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上　'
+      + escapeHtml(batchCurrent_.file.name || '') + '</p>'
+      + '<div class="batch-actions">'
+      + '<button type="button" id="batch-skip">この写真はとばす</button>'
+      + '<button type="button" id="batch-stop">取り込みをやめる</button>'
+      + '</div>';
+    document.getElementById('batch-skip').addEventListener('click', function(){
+      batchSkipped_++;
+      clearAddFormForBatch_();
+      feedNextBatchPhoto();
+    });
+    document.getElementById('batch-stop').addEventListener('click', function(){
+      if (batchQueue_.length && !window.confirm('残り' + batchQueue_.length + '枚の取り込みをやめますか？\n登録していない写真は、次に選んだときにまた出てきます。')) return;
+      clearAddFormForBatch_();
+      endBatch();
+    });
+  }
+
+  // とばすとき・やめるときに、前の写真の読み取り結果を入力欄に残さない
+  function clearAddFormForBatch_(){
+    ['jan-input','hinban-input','size-input','color-input','price-input','price-excl-input','note-input']
+      .forEach(function(id){ var el = document.getElementById(id); if (el) el.value = ''; });
+    priceExclManual = false;
+    currentQty = 1; renderQty();
+    setOcrStatus('');
+    hideOcrResult();
+    updateAddButtonState();
   }
 
   // バージョン表示（HTMLにも直接書いてあるので、万一ここが動かなくても表示は残る）
@@ -1860,6 +2156,13 @@
       }catch(uiErr){
         showToast('保存は完了しましたが、画面の更新に失敗しました。再読み込みしてください', 'bad');
       }
+      // 撮りためた写真を取り込み中なら、登録できた写真を記録して次の1枚へ進む。
+      // 記録するのは「登録できたもの」だけ。とばした写真は次回また候補に出る。
+      if (batchCurrent_){
+        markBatchSeen_(batchCurrent_.fp);
+        batchAdded_++;
+        feedNextBatchPhoto();
+      }
       refreshEntries(false).then(function(){ setBusy(false); });
     }).catch(function(err){
       setBusy(false);
@@ -2070,6 +2373,19 @@
   document.getElementById('scan-cancel').addEventListener('click', closeScanner);
   document.getElementById('tagphoto-open').addEventListener('click', function(){ document.getElementById('tagphoto-input').click(); });
   document.getElementById('tagphoto-input').addEventListener('change', handleTagPhotoChange);
+  document.getElementById('batch-open').addEventListener('click', function(){ document.getElementById('batch-input').click(); });
+  document.getElementById('batch-input').addEventListener('change', onBatchFilesChosen);
+  document.getElementById('batch-start').addEventListener('click', startBatch);
+  document.getElementById('batch-date-toggle').addEventListener('click', function(){
+    // 撮影日ではなく、指定した1日にまとめたいとき（後日まとめて入力する場合など）
+    batchForceDate_ = true;
+    document.getElementById('batch-date-row').hidden = false;
+    this.hidden = true;
+  });
+  document.getElementById('batch-cancel').addEventListener('click', function(){
+    batchPending_ = null;
+    document.getElementById('batch-modal').hidden = true;
+  });
   document.getElementById('ocr-result-close').addEventListener('click', hideOcrResult);
   document.getElementById('store-tag').addEventListener('click', handleStoreSwitch);
   document.getElementById('nav-add').addEventListener('click', function(){ setScreen('add'); });
