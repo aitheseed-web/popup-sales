@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.5</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.7</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.5</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.7</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v2.5';
+  var APP_VERSION = 'v2.7';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -517,15 +517,6 @@
   // 提出する番号はタグの表示と同じにしたいので、写真の文字の中に
   // どちらの形で印字されているかを探して、見つかったほうを採用する。
   // どちらも読み取れなかったときは、タグの一般的な表記である13桁にする。
-  function matchPrintedJan_(decoded, text){
-    if (!/^\d{12}$/.test(decoded || '')) return decoded;
-    var padded = '0' + decoded;
-    var digits = (text || '').replace(/\D/g, '');
-    if (digits.indexOf(padded) >= 0) return padded;    // 13桁で印字されている
-    if (digits.indexOf(decoded) >= 0) return decoded;  // 12桁で印字されている
-    return padded;
-  }
-
   // 写真の文字から拾ったJANコードの合格条件（バーコード解読より厳しくする）
   function janFromTextOk_(jan){
     return (/^\d{13}$/.test(jan || '') || /^\d{12}$/.test(jan || '')) && isValidEanChecksum(jan);
@@ -864,12 +855,40 @@
   //   ・税込価格と本体価格の両方が読めていて、1.1倍の関係が噛み合っている
   //   ・価格らしい語（税込・税抜・本体・価格・円）が実際に読めていて、金額が常識的
   // 満たさない場合は「読み取れなかった」扱いにして、写真を見ながら入力してもらう。
+  // その金額が「税込価格」の行から読めたかどうか。
+  // 「（本体価格 ¥9,800）」のカッコが読み取れずに落ちると、本体価格を
+  // 税込と取り違え、さらに1.1で割った額（8,909円）が入ってしまう。実機で発生した。
+  function priceLineSaysIncl_(text, price){
+    if (!price) return false;
+    var pat = String(price).split('').join('[,.\\s]?');
+    var re;
+    try{ re = new RegExp(pat); }catch(e){ return false; }
+    var lines = (text || '').split(/\n/);
+    for (var i=0;i<lines.length;i++){
+      if (!/税込/.test(lines[i])) continue;
+      if (re.test(maskBarcodeDigits_(lines[i]))) return true;
+    }
+    return false;
+  }
+
   var lastPriceConfident_ = false;
-  function priceIsConfident_(text, incl, excl){
+  function priceIsConfident_(text, incl, excl, exclRaw){
+    // 税込と本体の両方が読めて、1.1倍の関係が噛み合っている
     if (incl && excl && Math.abs(Math.round(excl*1.1) - incl) <= 2) return true;
+    // 本体価格は読めているのに、税込と1.1倍の関係にならない場合は、
+    // どちらかを読み違えている。自動では登録しない。
+    //
+    // 実機の例：税込19,800／本体18,000のタグで、税込の先頭の1が落ちて
+    // 9,800と読まれた。本体18,000は「税込より大きい」という理由だけで
+    // 捨てられ、9,800÷1.1＝8,909円が登録されてしまった。
+    if (incl && exclRaw && Math.abs(Math.round(exclRaw*1.1) - incl) > 2) return false;
     if (!/税込|税抜|本体|価格|円/.test(text || '')) return false;
     var v = excl || incl;
-    return v >= 300 && v <= 500000;
+    if (!(v >= 300 && v <= 500000)) return false;
+    // タグに印字された税抜きをそのまま使う場合は、計算していないので確か
+    if (excl) return true;
+    // 税込から計算する場合は、その金額が税込の行から読めたことを確かめる
+    return priceLineSaysIncl_(text, incl);
   }
 
   function extractExclPriceFromText(text, inclPrice){
@@ -1716,7 +1735,9 @@
         // 実機で、まったく無関係な8桁の数字（17490016）が入ってしまったことがあった。
         var jan = '';
         if (janResult.decoded && janLooksValid(janResult.jan)){
-          jan = matchPrintedJan_(janResult.jan, text);   // タグの印字と同じ桁数にそろえる
+          // 解読できた桁数のまま使う。桁を足したり削ったりしない。
+          // 12桁の商品も13桁の商品もあるため、読めたとおりに登録する。
+          jan = janResult.jan;
         } else if (janFromTextOk_(janResult.jan)){
           jan = janResult.jan;
         }
@@ -1748,7 +1769,10 @@
         }
         var refText = refLines.join('\n');
 
-        lastPriceConfident_ = priceIsConfident_(text, price, priceExcl);
+        // 「税込より小さい」という条件を外した本体価格の候補。
+        // 条件付きで拾うと、税込を読み違えたときに矛盾に気づけない。
+        var priceExclRaw = extractExclPriceFromText(text, null);
+        lastPriceConfident_ = priceIsConfident_(text, price, priceExcl, priceExclRaw);
 
         var filledAny = false;
         if (fillFieldIfEmpty('jan-input', jan)){ filledAny = true; handleJanInput(); }
