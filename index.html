@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.3</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.4</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.3</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.4</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v3.3';
+  var APP_VERSION = 'v3.4';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -2343,7 +2343,16 @@
     var d = (!batchForceDate_ && it.shot) ? it.shot : batchFallbackDate_;
     if (d && d !== selectedDate){ selectedDate = d; render(); }
     renderBatchBar();
-    if (!batchAuto_){ setBatchPhoto_(it.file); scrollToAddPanelTop_(); }
+    if (!batchAuto_){
+      setBatchPhoto_(it.file);
+      scrollToAddPanelTop_();
+      if (it.fields){
+        // すでに読み取ってある。読み直さずに、そのまま入力欄へ戻す
+        lastPhotoFile_ = it.file;   // 登録できたら、この写真を端末に保管する
+        applyCachedFields_(it.fields);
+        return;
+      }
+    }
     processTagPhoto(it.file, batchAuto_ ? onBatchPhotoRead_ : null);
   }
 
@@ -2355,6 +2364,19 @@
     if (!batchCurrent_ || batchPaused_) return;
     var jan = document.getElementById('jan-input').value.trim();
     var excl = document.getElementById('price-excl-input').value.trim();
+    // 読み取った内容を控えておく。
+    // あとで1枚ずつ入力するときに、同じ写真をもう一度読み直すのは無駄なため
+    // （実機で、入力画面を開いてから30秒ほど空欄のままになっていた）。
+    batchCurrent_.fields = {
+      jan: jan,
+      hinban: document.getElementById('hinban-input').value,
+      size: document.getElementById('size-input').value,
+      color: document.getElementById('color-input').value,
+      price: document.getElementById('price-input').value,
+      excl: document.getElementById('price-excl-input').value,
+      status: (document.getElementById('ocr-status').textContent || ''),
+      confident: lastPriceConfident_
+    };
     if (janLooksValid(jan) && Number(excl) > 0 && lastPriceConfident_){
       handleAddClick();          // 成功するとこの中から次の写真へ進む
       return;
@@ -2390,6 +2412,22 @@
     pauseBatchPolling_();
     setScreen('add');
     feedNextBatchPhoto();
+  }
+
+  // 控えておいた読み取り結果を入力欄に戻す。写真の読み直しはしない。
+  function applyCachedFields_(f){
+    var set = function(id, v){ var el = document.getElementById(id); if (el) el.value = v || ''; };
+    set('jan-input', f.jan);
+    set('hinban-input', f.hinban);
+    set('size-input', f.size);
+    set('color-input', f.color);
+    set('price-input', f.price);
+    set('price-excl-input', f.excl);
+    priceExclManual = !!f.excl;
+    lastPriceConfident_ = !!f.confident;
+    handleJanInput();
+    setOcrStatus(f.status || '', f.confident ? '' : 'bad');
+    updateAddButtonState();
   }
 
   function endBatch(){
