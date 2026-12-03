@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.0</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.3</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.0</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.3</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v3.0';
+  var APP_VERSION = 'v3.3';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1252,6 +1252,19 @@
     }, function(){ return ''; });
   }
 
+  // 受け皿のJavaScript版だけで使う、桁数の補正。
+  //
+  // 主に使うWASM版は、バーコードの種類（EAN-13かUPC-Aか）を見分けて
+  // その種類どおりの桁数を返すので、補正はしない。
+  // 一方このJavaScript版は、先頭が0のEAN-13を12桁にして返してしまう。
+  // そのままだと同じタグなのに、どちらで読めたかで桁数が変わってしまうため、
+  // 12桁のときだけ0を補って、WASM版と同じ結果にそろえる。
+  // （この経路が動くのは、WASM版を読み込めなかったときだけ）
+  function toPrintedDigits_(digits){
+    if (digits && digits.length === 12) return '0' + digits;
+    return digits;
+  }
+
   function decodeBarcodeOnce_(fileLike){
     return new Promise(function(resolve){
       if (typeof Html5Qrcode === 'undefined' || typeof File === 'undefined'){ resolve(''); return; }
@@ -1293,8 +1306,7 @@
       };
       try{
         inst.scanFile(fileLike, false).then(function(text){
-          // 12桁（UPC-A）はそのまま12桁で扱う。13桁に直さない。
-          done((text||'').replace(/\D/g,''));
+          done(toPrintedDigits_((text||'').replace(/\D/g,'')));
         }).catch(function(){ done(''); });
       }catch(err){ done(''); }
     });
@@ -1423,13 +1435,19 @@
       return Promise.resolve().then(wasmSteps[i]).then(function(f){
         if (!f) return runWasm(i+1);
         return decodeBarcodeWasm_(f).then(function(v){
+          // バーコードの種類（EAN-13／UPC-A）を見分けて、その桁数で返ってくる。
+          // こちらで桁を足したり削ったりしない。
           return janLooksValid(v) ? v : runWasm(i+1);
         });
       }).catch(function(){ return runWasm(i+1); });
     };
     return runWasm(0).then(function(v){
       if (janLooksValid(v)) return v;
-      return decodeBarcodeLegacy_(file, img);   // 読めなければ従来の方法に切り替える
+      // WASM版が動いているのに読めなかった場合、従来の方法でも読めないことを
+      // 実機の写真20枚以上で確認している。無駄に2秒ほどかかるだけなので飛ばす。
+      return zxingReady_fn().then(function(wasmOk){
+        return wasmOk ? '' : decodeBarcodeLegacy_(file, img);
+      });
     });
   }
 
@@ -1754,6 +1772,13 @@
                  || extractColorFromText(text) || extractColorFromText(cropText);
         var price = extractPriceFromText(text);
         var priceExcl = extractExclPriceFromText(text, price);
+        // 木目の机などでは、写真全体の文字認識が背景に埋もれて壊滅することがある。
+        // その場合は、タグを切り出した読み取り結果から金額を拾う。
+        if (cropText && !extractPriceFromText(text) && !extractExclPriceFromText(text, null)){
+          var cp = extractPriceFromText(cropText);
+          var ce = extractExclPriceFromText(cropText, cp);
+          if (cp || ce){ text = cropText; price = cp; priceExcl = ce; }
+        }
         // 1.1倍の関係にある金額の組が見つかれば、文字の読み取りより優先する
         var pair = pricePairFromText_(text);
         if (pair){
