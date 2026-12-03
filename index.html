@@ -205,8 +205,12 @@
   .batch-sum{font-size:13px; line-height:1.9; margin:0 0 14px; padding-left:0; list-style:none;}
   .batch-sum li{display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:3px 0;}
   .batch-warn{font-size:13px; color:var(--accent); margin:0 0 14px;}
-  .batch-photo{display:block; width:100%; border-radius:9px; border:1px solid var(--line);
-    margin:0 0 11px; background:var(--paper); cursor:zoom-in;}
+  /* 写真はタグ部分を切り出して、横幅いっぱいに出す。
+     縦に収まりきらない分は、この枠の中だけを指でなぞって見られるようにする。
+     縮めて全体を見せると、小さい画面では文字が読めなくなるため。 */
+  .batch-photo-wrap{border:1px solid var(--line); border-radius:9px; background:var(--paper);
+    overflow:auto; -webkit-overflow-scrolling:touch; margin:0 0 8px;}
+  .batch-photo{display:block; width:100%; cursor:zoom-in;}
   /* 読めなかった写真を1枚ずつ入力するときの画面。
      iPhone SE3のような小さい画面でも、写真を見ながら入力できるようにする。
      ・写真を画面の上に貼り付けて、下にスクロールしても見えたままにする
@@ -228,7 +232,8 @@
     overflow:hidden; text-overflow:ellipsis;}
   body.batch-manual .batch-bar .batch-count{font-size:11px; line-height:1.35; margin-bottom:5px;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
-  body.batch-manual .batch-photo{max-height:20vh; object-fit:contain; margin-bottom:6px;}
+  body.batch-manual .batch-photo-wrap{max-height:30vh; margin-bottom:6px;}
+  body.batch-manual.photo-big .batch-photo-wrap{max-height:52vh;}
   body.batch-manual .batch-actions button{padding:4px 5px; font-size:11px;}
   /* 入力欄をタップしたときに、貼り付けた写真の下に隠れないようにする */
   body.batch-manual #add-panel .field,
@@ -1791,16 +1796,98 @@
     feedNextBatchPhoto();
   }
 
-  var batchPhotoUrl_ = null;
+  // 写真に写っているタグの位置を、印字の「濃さの集まり」から探す。
+  // 影はぼんやり広がるだけなので、列・行ごとの密度で見ると拾いにくい。
+  // 表示用の切り出しに使う（解読用の inkBox_ より、タグに密着した範囲になる）。
+  function tagBox_(img){
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    if (!w || !h) return null;
+    var tw = 300, th = Math.max(1, Math.round(h*300/w));
+    var c = document.createElement('canvas'); c.width = tw; c.height = th;
+    var ctx = c.getContext('2d'), data;
+    try{
+      ctx.drawImage(img, 0, 0, tw, th);
+      data = ctx.getImageData(0, 0, tw, th).data;
+    }catch(e){ releaseCanvas_(c); return null; }
+    releaseCanvas_(c);
+    var n = tw*th, g = new Uint8Array(n), hist = [];
+    for (var v=0; v<256; v++) hist.push(0);
+    for (var i=0,q=0; i<n; i++, q+=4){
+      var y = (data[q]*299 + data[q+1]*587 + data[q+2]*114)/1000 | 0;
+      g[i] = y; hist[y]++;
+    }
+    var pct = function(r){ var need=n*r, acc=0;
+      for (var k=0;k<256;k++){ acc+=hist[k]; if (acc>=need) return k; } return 255; };
+    var lo = pct(0.02), mid = pct(0.60), thr = lo + (mid-lo)*0.40;
+    var colp = new Float64Array(tw), rowp = new Float64Array(th);
+    for (var yy=0; yy<th; yy++){
+      for (var xx=0; xx<tw; xx++){
+        if (g[yy*tw+xx] < thr){ colp[xx]++; rowp[yy]++; }
+      }
+    }
+    var span = function(prof){
+      var mx = 0, j;
+      for (j=0;j<prof.length;j++) if (prof[j] > mx) mx = prof[j];
+      if (mx <= 0) return null;
+      var a = -1, b = -1;
+      for (j=0;j<prof.length;j++){
+        if (prof[j] >= mx*0.22){ if (a < 0) a = j; b = j; }
+      }
+      return (a < 0) ? null : [a, b];
+    };
+    var cs = span(colp), rs = span(rowp);
+    if (!cs || !rs) return null;
+    var mx2 = (cs[1]-cs[0])*0.14 + 4, my2 = (rs[1]-rs[0])*0.10 + 4;
+    var box = { x0: Math.max(0,(cs[0]-mx2)/tw), y0: Math.max(0,(rs[0]-my2)/th),
+                x1: Math.min(1,(cs[1]+mx2)/tw), y1: Math.min(1,(rs[1]+my2)/th) };
+    var area = (box.x1-box.x0)*(box.y1-box.y0);
+    return (area > 0.02 && area < 0.90) ? box : null;
+  }
+  // 表示用に、タグ部分だけを切り出した画像を作る。
+  // 写真全体のままだと、タグが小さく写っている場合に画面上で読めないため。
+  function tagCropUrl_(file){
+    return loadImageEl_(file).then(function(img){
+      var box = tagBox_(img);
+      if (!box) throw new Error('no box');
+      var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+      var sx = Math.round(box.x0*w), sy = Math.round(box.y0*h);
+      var sw = Math.max(1, Math.round((box.x1-box.x0)*w));
+      var sh = Math.max(1, Math.round((box.y1-box.y0)*h));
+      var scale = Math.min(1, 1100/Math.max(sw, sh));
+      var dw = Math.max(1, Math.round(sw*scale)), dh = Math.max(1, Math.round(sh*scale));
+      var c = document.createElement('canvas'); c.width = dw; c.height = dh;
+      var ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+      return canvasToBlob_(c).then(function(blob){ return URL.createObjectURL(blob); });
+    });
+  }
+
+  var batchPhotoUrl_ = null;      // 帯に出している画像（タグの切り出し）
+  var batchPhotoFullUrl_ = null;  // 切り出す前の写真そのもの
+  function releaseBatchPhoto_(){
+    [batchPhotoUrl_, batchPhotoFullUrl_].forEach(function(u){
+      if (u){ try{ URL.revokeObjectURL(u); }catch(e){} }
+    });
+    batchPhotoUrl_ = null; batchPhotoFullUrl_ = null;
+  }
   function setBatchPhoto_(file){
-    if (batchPhotoUrl_){ try{ URL.revokeObjectURL(batchPhotoUrl_); }catch(e){} batchPhotoUrl_ = null; }
+    releaseBatchPhoto_();
     var el = document.getElementById('batch-photo');
     if (!el || !file) return;
+    // 切り出し前の写真も残しておく。切り出しが外れていたときに、
+    // タップして全体を確かめられるようにするため。
     try{
-      batchPhotoUrl_ = URL.createObjectURL(file);
+      batchPhotoFullUrl_ = URL.createObjectURL(file);
+      batchPhotoUrl_ = batchPhotoFullUrl_;
       el.src = batchPhotoUrl_;
-      el.addEventListener('click', function(){ openPhotoModal_(batchPhotoUrl_); });
     }catch(e){}
+    tagCropUrl_(file).then(function(url){
+      batchPhotoUrl_ = url;          // 帯の中では切り出したほうを出す
+      var im = document.getElementById('batch-photo');
+      if (im) im.src = url;
+    }, function(){ /* 切り出せなければ写真のまま */ });
   }
   function openPhotoModal_(url){
     if (!url) return;
@@ -1811,7 +1898,7 @@
   function feedNextBatchPhoto(){
     batchCurrent_ = null;
     if (!batchQueue_.length){
-      if (batchPhotoUrl_){ try{ URL.revokeObjectURL(batchPhotoUrl_); }catch(e){} batchPhotoUrl_ = null; }
+      releaseBatchPhoto_();
       resumeBatchPolling_(); renderBatchBar(); return;
     }
     var it = batchQueue_.shift();
@@ -1883,6 +1970,11 @@
   function setManualLayout_(on){
     try{
       document.body.classList.toggle('batch-manual', !!on);
+      if (on){
+        try{ if (localStorage.getItem('popup_photo_big')) document.body.classList.add('photo-big'); }catch(e){}
+      } else {
+        document.body.classList.remove('photo-big');
+      }
       var bar = document.getElementById('batch-bar');
       var host = bar && bar.parentNode;
       if (host && host.classList) host.classList.toggle('batch-host', !!on);
@@ -1960,16 +2052,34 @@
     } else {
       // 画面の狭い端末でも帯が厚くならないよう、1行に収める
       sub = batchIndex_ + '枚目 / ' + batchTotal_ + '枚　'
-          + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上　写真をタップで拡大';
+          + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上　指で動かす／タップで全体';
       head = batchCurrent_.why ? batchCurrent_.why : '写真を見ながら入力してください';
     }
     bar.innerHTML = '<h4>' + head + '</h4>'
       + '<p class="batch-count">' + sub + '</p>'
-      + (batchAuto_ ? '' : '<img class="batch-photo" id="batch-photo" alt="取り込み中の写真">')
+      + (batchAuto_ ? '' : '<div class="batch-photo-wrap" id="batch-photo-wrap">'
+          + '<img class="batch-photo" id="batch-photo" alt="取り込み中の写真"></div>')
       + '<div class="batch-actions">'
-      + (batchAuto_ ? '' : '<button type="button" id="batch-skip">この写真はとばす</button>')
-      + '<button type="button" id="batch-stop">取り込みをやめる</button>'
+      + (batchAuto_ ? '' : '<button type="button" id="batch-bigger"></button>')
+      + (batchAuto_ ? '' : '<button type="button" id="batch-skip">とばす</button>')
+      + '<button type="button" id="batch-stop">' + (batchAuto_ ? '取り込みをやめる' : 'やめる') + '</button>'
       + '</div>';
+    // 帯を作り直すと img が新しくなるので、表示中の写真を貼り直す
+    if (!batchAuto_ && batchPhotoUrl_){
+      var keep = document.getElementById('batch-photo');
+      if (keep) keep.src = batchPhotoUrl_;
+    }
+    if (!batchAuto_){
+      var big = document.body.classList.contains('photo-big');
+      var bb = document.getElementById('batch-bigger');
+      bb.textContent = big ? '写真を小さく' : '写真を大きく';
+      bb.addEventListener('click', function(){
+        document.body.classList.toggle('photo-big');
+        try{ localStorage.setItem('popup_photo_big',
+          document.body.classList.contains('photo-big') ? '1' : ''); }catch(e){}
+        renderBatchBar();
+      });
+    }
     if (!batchAuto_) document.getElementById('batch-skip').addEventListener('click', function(){
       batchSkipped_++;
       clearAddFormForBatch_();
@@ -2762,6 +2872,10 @@
   document.getElementById('batch-open').addEventListener('click', function(){ document.getElementById('batch-input').click(); });
   document.getElementById('batch-input').addEventListener('change', onBatchFilesChosen);
   document.getElementById('batch-start').addEventListener('click', startBatch);
+  document.getElementById('batch-bar').addEventListener('click', function(ev){
+    var t = ev.target;
+    if (t && t.id === 'batch-photo') openPhotoModal_(batchPhotoFullUrl_ || batchPhotoUrl_);
+  });
   document.getElementById('photo-close').addEventListener('click', function(){
     document.getElementById('photo-modal').hidden = true;
     document.getElementById('photo-modal-img').removeAttribute('src');
