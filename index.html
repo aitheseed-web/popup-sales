@@ -207,6 +207,37 @@
   .batch-warn{font-size:13px; color:var(--accent); margin:0 0 14px;}
   .batch-photo{display:block; width:100%; border-radius:9px; border:1px solid var(--line);
     margin:0 0 11px; background:var(--paper); cursor:zoom-in;}
+  /* 読めなかった写真を1枚ずつ入力するときの画面。
+     iPhone SE3のような小さい画面でも、写真を見ながら入力できるようにする。
+     ・写真を画面の上に貼り付けて、下にスクロールしても見えたままにする
+     ・撮影用のボタンなど、このときに使わないものを隠す
+     ・結果として、写真のすぐ下に入力欄が来る */
+  body.batch-manual .scan-btn,
+  body.batch-manual .divider-label,
+  body.batch-manual #ocr-status,
+  body.batch-manual #ocr-result,
+  body.batch-manual .card > h2{display:none !important;}
+  /* 入力中は上部の見出し帯を貼り付けない。小さい画面では帯だけで260px近くを
+     占めてしまい、写真と入力欄の両方を出す余地がなくなるため。
+     代わりに写真を画面のいちばん上に貼り付ける。 */
+  body.batch-manual .topbar{position:static;}
+  body.batch-manual .batch-bar{position:sticky; top:0; z-index:25;
+    background:var(--surface); box-shadow:0 7px 11px -9px rgba(0,0,0,.45);}
+  body.batch-manual .batch-bar{padding:7px 10px; margin-bottom:10px;}
+  body.batch-manual .batch-bar h4{font-size:12px; margin-bottom:0; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis;}
+  body.batch-manual .batch-bar .batch-count{font-size:11px; line-height:1.35; margin-bottom:5px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  body.batch-manual .batch-photo{max-height:20vh; object-fit:contain; margin-bottom:6px;}
+  body.batch-manual .batch-actions button{padding:4px 5px; font-size:11px;}
+  /* 入力欄をタップしたときに、貼り付けた写真の下に隠れないようにする */
+  body.batch-manual #add-panel .field,
+  body.batch-manual #add-panel .qty-row,
+  body.batch-manual #add-panel .add-btn{scroll-margin-top:calc(var(--batchbar-h,200px) + 10px);}
+  /* 貼り付けた写真は入力欄の上に重なるため、最後の項目まで写真の下から
+     出せるように、下に余白を足しておく。これがないと一番下の項目が
+     写真に隠れたまま、スクロールしても出てこない。 */
+  body.batch-manual .batch-host{padding-bottom:58vh;}
   .photo-modal-wrap{width:100%; flex:1; overflow:auto; -webkit-overflow-scrolling:touch;
     background:#111; border-radius:10px; margin-bottom:10px;}
   .photo-modal-wrap img{display:block; width:220%; max-width:none;}
@@ -232,7 +263,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.8</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.9</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -252,7 +283,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.8</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.9</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -419,7 +450,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.8';
+  var APP_VERSION = 'v1.9';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1848,9 +1879,29 @@
     renderBatchBar();
   }
 
+  // 1枚ずつ入力する画面に切り替える。
+  function setManualLayout_(on){
+    try{
+      document.body.classList.toggle('batch-manual', !!on);
+      var bar = document.getElementById('batch-bar');
+      var host = bar && bar.parentNode;
+      if (host && host.classList) host.classList.toggle('batch-host', !!on);
+      if (on && bar){
+        // 帯の高さは写真の縦横比で変わるので、そのつど測って反映する
+        setTimeout(function(){
+          try{
+            var hgt = Math.round(bar.getBoundingClientRect().height);
+            if (hgt > 0) document.documentElement.style.setProperty('--batchbar-h', hgt + 'px');
+          }catch(e){}
+        }, 60);
+      }
+    }catch(e){}
+  }
+
   function renderBatchBar(pauseMsg){
     var bar = document.getElementById('batch-bar');
     if (!bar) return;
+    setManualLayout_(batchTotal_ && batchCurrent_ && !batchAuto_ && !batchPaused_);
     // 取り込み中に、もう一度「撮りためた写真から入力」を押せてしまうと話がこじれる
     var openBtn = document.getElementById('batch-open');
     if (openBtn) openBtn.disabled = !!(batchTotal_ && batchCurrent_);
@@ -1907,8 +1958,10 @@
       if (batchFailed_) sub += '　読み取れず ' + batchFailed_ + '枚';
       sub += '<br>終わるまで画面を消さないでください。';
     } else {
-      sub += '　' + escapeHtml(batchCurrent_.file.name || '');
-      if (batchCurrent_.why) sub += '<br>' + escapeHtml(batchCurrent_.why) + '。写真を見ながら入力してください。';
+      // 画面の狭い端末でも帯が厚くならないよう、1行に収める
+      sub = batchIndex_ + '枚目 / ' + batchTotal_ + '枚　'
+          + escapeHtml(fmtDateLabel(selectedDate)) + 'の売上　写真をタップで拡大';
+      head = batchCurrent_.why ? batchCurrent_.why : '写真を見ながら入力してください';
     }
     bar.innerHTML = '<h4>' + head + '</h4>'
       + '<p class="batch-count">' + sub + '</p>'
