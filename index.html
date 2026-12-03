@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.9</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.0</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.9</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.0</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v2.9';
+  var APP_VERSION = 'v3.0';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -828,6 +828,32 @@
   // inclPrice（税込価格）が分かっている場合は、それ以上の金額を本体価格として採用しない。
   // 本体価格は必ず税込価格より安いため、「税込」の文字が化けた行から
   // 税込価格を本体価格として拾ってしまう誤りを防げる。
+  // タグに印字されている金額をすべて拾い、1.1倍の関係にある組を探す。
+  //
+  // 「税込価格」「本体価格」の文字は、影がかかると簡単に崩れる（実機では
+  // 「mame」「wage」「税込価矯」などと読まれた）。文字に頼らず、
+  // 金額どうしの関係だけで税込と税抜を見分けるほうが確実。
+  function pricePairFromText_(text){
+    var lines = String(text || '').split(/\n/);
+    var vals = [];
+    for (var i=0;i<lines.length;i++){
+      var l = maskBarcodeDigits_(lines[i]);
+      var re = /[¥￥\\|]\s*([0-9][0-9,.\s]{1,8})/g, m;
+      while ((m = re.exec(l))){
+        var v = parseInt(String(m[1]).replace(/[,.\s]/g, ''), 10);
+        if (isFinite(v) && v >= 100 && v <= 999999 && vals.indexOf(v) < 0) vals.push(v);
+      }
+    }
+    for (var a=0;a<vals.length;a++){
+      for (var b=0;b<vals.length;b++){
+        if (a === b) continue;
+        var hi = Math.max(vals[a], vals[b]), lo = Math.min(vals[a], vals[b]);
+        if (Math.abs(Math.round(lo*1.1) - hi) <= 2) return { incl: hi, excl: lo };
+      }
+    }
+    return null;
+  }
+
   // 「（本体価格 ¥2,500 ）」のように、カッコの中に書かれた金額は税抜き。
   // 税込価格の行が読めなかったとき、これを税込と取り違えると、
   // さらに1.1で割った誤った金額（2,273円など）が入ってしまう。実機で発生した。
@@ -840,7 +866,10 @@
     for (var i=0;i<lines.length;i++){
       var l = lines[i];
       if (/税込/.test(l)) continue;
-      if (!/[（(]/.test(l)) continue;
+      // 開きカッコが読み取れないことが多いので、閉じカッコだけでも本体価格とみなす。
+      // 実機で「(本体価格 ¥3,500 )」が「eee = \3.500 )」と読まれ、
+      // 開きカッコが無いために税込と取り違えて3,182円になっていた。
+      if (!/[（()）]/.test(l)) continue;
       if (re.test(maskBarcodeDigits_(l))) return true;
     }
     return false;
@@ -1725,8 +1754,13 @@
                  || extractColorFromText(text) || extractColorFromText(cropText);
         var price = extractPriceFromText(text);
         var priceExcl = extractExclPriceFromText(text, price);
-        // 税込として拾った金額が、実はカッコ内の本体価格だった場合を直す
-        if (price && !priceExcl && priceIsParenthesized_(text, price)){
+        // 1.1倍の関係にある金額の組が見つかれば、文字の読み取りより優先する
+        var pair = pricePairFromText_(text);
+        if (pair){
+          price = pair.incl;
+          priceExcl = pair.excl;
+        } else if (price && !priceExcl && priceIsParenthesized_(text, price)){
+          // 税込として拾った金額が、実はカッコ内の本体価格だった場合を直す
           priceExcl = price;
           price = 0;
         }
