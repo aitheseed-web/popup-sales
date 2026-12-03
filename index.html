@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.0</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.3</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.0</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.3</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -458,7 +458,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v2.0';
+  var APP_VERSION = 'v2.3';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -507,25 +507,49 @@
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
   }
-  function janLooksValid(jan){ return /^\d{8}$/.test(jan) || /^\d{13}$/.test(jan); }
+  // タグに印字されている桁数に合わせる。
+  //
+  // 解読エンジンはUPC-Aを12桁で返すが、タグには先頭に0を付けた13桁
+  // （0 842980 181764 のような形）で印字されていることが多い。
+  // 提出する番号はタグの表示と同じにしたいので、写真の文字の中に
+  // どちらの形で印字されているかを探して、見つかったほうを採用する。
+  // どちらも読み取れなかったときは、タグの一般的な表記である13桁にする。
+  function matchPrintedJan_(decoded, text){
+    if (!/^\d{12}$/.test(decoded || '')) return decoded;
+    var padded = '0' + decoded;
+    var digits = (text || '').replace(/\D/g, '');
+    if (digits.indexOf(padded) >= 0) return padded;    // 13桁で印字されている
+    if (digits.indexOf(decoded) >= 0) return decoded;  // 12桁で印字されている
+    return padded;
+  }
+
+  // 写真の文字から拾ったJANコードの合格条件（バーコード解読より厳しくする）
+  function janFromTextOk_(jan){
+    return (/^\d{13}$/.test(jan || '') || /^\d{12}$/.test(jan || '')) && isValidEanChecksum(jan);
+  }
+  // 海外ブランドのタグはUPC-A（12桁）。日本のタグはJANコード（13桁）。
+  // どちらもそのままの桁数で扱う。
+  function janLooksValid(jan){
+    return /^\d{8}$/.test(jan) || /^\d{12}$/.test(jan) || /^\d{13}$/.test(jan);
+  }
   function calcExcl(priceIncl){ return Math.round(priceIncl/1.1); }
 
   // ---- タグ撮影OCR（Tesseract.js, ブラウザ内のみで処理・外部送信なし） ----
   // JANコード（バーコード数字）もOCRで読み取る。ただし誤読対策として、
   // 読み取った8桁・13桁の数字はEAN-8/EAN-13のチェックデジットで検証し、
   // 合格したものだけを自動入力する（チェックデジットが合わない場合は自動入力しない）。
+  // 検査桁（いちばん右の1桁）が、前の桁から計算した値と合っているかを見る。
+  // 重みは右から 3,1,3,1… の順。桁数によって先頭の重みが変わるので、
+  // 左からではなく右から数えて判定する（8桁・12桁・13桁のいずれにも使える）。
   function isValidEanChecksum(jan){
-    if (!/^\d{8}$/.test(jan) && !/^\d{13}$/.test(jan)) return false;
+    if (!/^\d{8}$/.test(jan) && !/^\d{12}$/.test(jan) && !/^\d{13}$/.test(jan)) return false;
     var digits = jan.split('').map(Number);
     var checkDigit = digits.pop();
     var sum = 0;
-    if (digits.length === 12){
-      for (var i=0;i<digits.length;i++){ sum += digits[i] * (i%2===0?1:3); }
-    } else {
-      for (var i=0;i<digits.length;i++){ sum += digits[i] * (i%2===0?3:1); }
+    for (var i = digits.length - 1, w = 3; i >= 0; i--, w = (w === 3 ? 1 : 3)){
+      sum += digits[i] * w;
     }
-    var expected = (10 - (sum % 10)) % 10;
-    return expected === checkDigit;
+    return ((10 - (sum % 10)) % 10) === checkDigit;
   }
   function extractJanFromText(text){
     var lines = text.split(/\n/);
@@ -747,6 +771,24 @@
   // inclPrice（税込価格）が分かっている場合は、それ以上の金額を本体価格として採用しない。
   // 本体価格は必ず税込価格より安いため、「税込」の文字が化けた行から
   // 税込価格を本体価格として拾ってしまう誤りを防げる。
+  // 「（本体価格 ¥2,500 ）」のように、カッコの中に書かれた金額は税抜き。
+  // 税込価格の行が読めなかったとき、これを税込と取り違えると、
+  // さらに1.1で割った誤った金額（2,273円など）が入ってしまう。実機で発生した。
+  function priceIsParenthesized_(text, price){
+    if (!price) return false;
+    var pat = String(price).split('').join('[,.\\s]?');
+    var re;
+    try{ re = new RegExp(pat); }catch(e){ return false; }
+    var lines = (text || '').split(/\n/);
+    for (var i=0;i<lines.length;i++){
+      var l = lines[i];
+      if (/税込/.test(l)) continue;
+      if (!/[（(]/.test(l)) continue;
+      if (re.test(maskBarcodeDigits_(l))) return true;
+    }
+    return false;
+  }
+
   // 自動で登録してよいだけの確からしさがあるか。
   //
   // 金額を間違えたまま登録してしまうのは、読み取れないより悪い。
@@ -1061,7 +1103,8 @@
       var inst;
       try{
         inst = new Html5Qrcode(holderId, {
-          formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8, Html5QrcodeSupportedFormats.UPC_A],
+          // 扱うタグはすべて13桁。8桁を許すと、13桁の一部を8桁として誤って読むことがあるため外す
+          formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.UPC_A],
           experimentalFeatures: { useBarCodeDetectorIfSupported: true }, // 対応端末では端末内蔵の解読機能を使う
           verbose: false
         });
@@ -1073,6 +1116,7 @@
       };
       try{
         inst.scanFile(fileLike, false).then(function(text){
+          // 12桁（UPC-A）はそのまま12桁で扱う。13桁に直さない。
           done((text||'').replace(/\D/g,''));
         }).catch(function(){ done(''); });
       }catch(err){ done(''); }
@@ -1466,8 +1510,20 @@
         var color = extractColorFromText(text);
         var price = extractPriceFromText(text);
         var priceExcl = extractExclPriceFromText(text, price);
-        // バーコードを解読できた場合はその値を使う（OCRの数字読み取りより正確なため）
-        var jan = janLooksValid(janResult.jan) ? janResult.jan : '';
+        // 税込として拾った金額が、実はカッコ内の本体価格だった場合を直す
+        if (price && !priceExcl && priceIsParenthesized_(text, price)){
+          priceExcl = price;
+          price = 0;
+        }
+        // バーコードを解読できた場合はその値を使う（OCRの数字読み取りより正確なため）。
+        // 文字から拾った数字は誤りが混じりやすいので、13桁かつ検査桁が合うものに限る。
+        // 実機で、まったく無関係な8桁の数字（17490016）が入ってしまったことがあった。
+        var jan = '';
+        if (janResult.decoded && janLooksValid(janResult.jan)){
+          jan = matchPrintedJan_(janResult.jan, text);   // タグの印字と同じ桁数にそろえる
+        } else if (janFromTextOk_(janResult.jan)){
+          jan = janResult.jan;
+        }
         var janSource = jan ? (janResult.decoded ? 'decoded' : 'ocr') : '';
         // バーコード側で決まらなかったときは、写真全体の読み取り結果から拾い直す。
         // バーコードの下の数字はタグ全体にも写っているため、数字専用エンジンが
@@ -2649,10 +2705,10 @@
     if (!jan){ preview.className='lookup-preview'; preview.innerHTML=''; updateAddButtonState(); return; }
     if (janLooksValid(jan)){
       preview.className = 'lookup-preview ok';
-      preview.innerHTML = '<span>桁数を確認しました（8桁・13桁）</span>';
+      preview.innerHTML = '<span>桁数を確認しました（12桁・13桁）</span>';
     } else {
       preview.className = 'lookup-preview bad';
-      preview.innerHTML = '<span>JANコードは8桁または13桁の数字です。ご確認ください。</span>';
+      preview.innerHTML = '<span>JANコードは12桁または13桁の数字です。ご確認ください。</span>';
     }
     updateAddButtonState();
   }
@@ -2951,7 +3007,8 @@
       return;
     }
     html5QrInstance = new Html5Qrcode('scan-region', {
-      formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8, Html5QrcodeSupportedFormats.UPC_A],
+      // 扱うタグはすべて13桁。8桁を許すと、13桁の一部を8桁として誤って読むことがあるため外す
+          formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.UPC_A],
       verbose: false
     });
     html5QrInstance.start(
