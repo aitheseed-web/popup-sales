@@ -211,6 +211,9 @@
   .batch-photo-wrap{border:1px solid var(--line); border-radius:9px; background:var(--paper);
     overflow:auto; -webkit-overflow-scrolling:touch; margin:0 0 8px;}
   .batch-photo{display:block; width:100%; cursor:zoom-in;}
+  .edit-photo{margin:0 0 12px;}
+  .edit-photo .batch-photo-wrap{max-height:34vh;}
+  .edit-photo-note{font-size:11px; color:var(--ink-soft); margin:5px 0 0;}
   /* 読めなかった写真を1枚ずつ入力するときの画面。
      iPhone SE3のような小さい画面でも、写真を見ながら入力できるようにする。
      ・写真を画面の上に貼り付けて、下にスクロールしても見えたままにする
@@ -268,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.9</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.0</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -288,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.9</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.0</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -455,7 +458,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.9';
+  var APP_VERSION = 'v2.0';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1375,7 +1378,9 @@
   }
   // 写真1枚を読み取って、入力欄に反映する。
   // その場の撮影からも、撮りためた写真の取り込みからも、ここを通る。
+  var lastPhotoFile_ = null;   // 直前に読み取った写真（登録できたら端末に保管する）
   function processTagPhoto(file, onDone){
+    lastPhotoFile_ = file;
     if (typeof Tesseract === 'undefined'){
       setOcrStatus('読み取り機能を読み込めませんでした。手入力をご利用ください。', 'bad');
       return;
@@ -1845,6 +1850,93 @@
   }
   // 表示用に、タグ部分だけを切り出した画像を作る。
   // 写真全体のままだと、タグが小さく写っている場合に画面上で読めないため。
+  function canvasToJpegBlob_(canvas, quality){
+    return new Promise(function(resolve, reject){
+      canvas.toBlob(function(blob){
+        releaseCanvas_(canvas);
+        if (blob) resolve(blob); else reject(new Error('toBlob failed'));
+      }, 'image/jpeg', quality || 0.75);
+    });
+  }
+  // 保存用：タグ部分を切り出したJPEG。1枚あたり数十KB程度に収める。
+  function tagCropBlob_(file, longSide){
+    return loadImageEl_(file).then(function(img){
+      var box = tagBox_(img);
+      var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+      var sx = 0, sy = 0, sw = w, sh = h;
+      if (box){
+        sx = Math.round(box.x0*w); sy = Math.round(box.y0*h);
+        sw = Math.max(1, Math.round((box.x1-box.x0)*w));
+        sh = Math.max(1, Math.round((box.y1-box.y0)*h));
+      }
+      var scale = Math.min(1, (longSide || 900)/Math.max(sw, sh));
+      var dw = Math.max(1, Math.round(sw*scale)), dh = Math.max(1, Math.round(sh*scale));
+      var c = document.createElement('canvas'); c.width = dw; c.height = dh;
+      var ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+      return canvasToJpegBlob_(c, 0.75);
+    });
+  }
+
+  // ---- 読み取った写真を端末に保管する ----
+  // 一覧から内容を直すとき、元のタグを見ながら確認できるようにするため。
+  // 保管するのはタグを切り出した小さなJPEGだけで、写真そのものは送信も保存もしない。
+  // iPhoneはしばらく使わないサイトの保存データを消すことがあるので、
+  // 「あとから必ず見られる」ものではない。あくまで当日の確認用。
+  var PHOTO_DB = 'popup_photos', PHOTO_STORE = 'photos';
+  function openPhotoDb_(){
+    return new Promise(function(resolve, reject){
+      if (!window.indexedDB){ reject(new Error('no idb')); return; }
+      var req = indexedDB.open(PHOTO_DB, 1);
+      req.onupgradeneeded = function(){
+        var db = req.result;
+        if (!db.objectStoreNames.contains(PHOTO_STORE)) db.createObjectStore(PHOTO_STORE);
+      };
+      req.onsuccess = function(){ resolve(req.result); };
+      req.onerror = function(){ reject(req.error || new Error('idb open failed')); };
+    });
+  }
+  function photoTx_(mode, fn){
+    return openPhotoDb_().then(function(db){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(PHOTO_STORE, mode);
+        var st = tx.objectStore(PHOTO_STORE);
+        var out = fn(st);
+        tx.oncomplete = function(){ db.close(); resolve(out && out.result !== undefined ? out.result : out); };
+        tx.onerror = function(){ db.close(); reject(tx.error); };
+      });
+    });
+  }
+  function savePhotoFor_(entryId, blob){
+    if (!entryId || !blob) return Promise.resolve();
+    return photoTx_('readwrite', function(st){
+      st.put({ blob: blob, ts: Date.now() }, entryId);
+    }).then(prunePhotos_, function(){});
+  }
+  function loadPhotoFor_(entryId){
+    return photoTx_('readonly', function(st){ return st.get(entryId); })
+      .then(function(v){ return (v && v.blob) ? v.blob : null; }, function(){ return null; });
+  }
+  function deletePhotoFor_(entryId){
+    return photoTx_('readwrite', function(st){ st.delete(entryId); }).then(function(){}, function(){});
+  }
+  // 古いものから捨てる。端末の保存領域を使い切らないようにするため。
+  function prunePhotos_(){
+    return photoTx_('readwrite', function(st){
+      var req = st.openCursor();
+      var items = [];
+      req.onsuccess = function(){
+        var cur = req.result;
+        if (cur){ items.push({ key: cur.key, ts: (cur.value && cur.value.ts) || 0 }); cur.continue(); return; }
+        if (items.length <= 400) return;
+        items.sort(function(a,b){ return a.ts - b.ts; });
+        items.slice(0, items.length - 400).forEach(function(it){ st.delete(it.key); });
+      };
+    }).then(function(){}, function(){});
+  }
+
   function tagCropUrl_(file){
     return loadImageEl_(file).then(function(img){
       var box = tagBox_(img);
@@ -2423,6 +2515,8 @@
     Array.prototype.forEach.call(el.querySelectorAll('.entry-edit-save'), function(btn){
       btn.addEventListener('click', function(){ handleEditSaveClick(btn.getAttribute('data-id')); });
     });
+    // 編集中の行には、登録したときのタグ写真を出す
+    if (editingId) showEditPhoto_(editingId);
   }
 
   function renderViewRow(e, i){
@@ -2447,6 +2541,10 @@
   function renderEditRow(e){
     var id = escapeHtml(e.id);
     return '<div class="entry-row entry-row-editing">'
+      + '<div class="edit-photo" id="edit-photo-'+id+'" hidden>'
+      +   '<div class="batch-photo-wrap"><img class="batch-photo" alt="登録元のタグ写真"></div>'
+      +   '<p class="edit-photo-note">登録したときのタグ写真です。指で動かす／タップで全体</p>'
+      + '</div>'
       + '<div class="edit-field-row">'
       +   '<div class="edit-field"><label>JANコード</label><input type="text" class="mono" id="edit-jan-'+id+'" inputmode="numeric" value="'+escapeHtml(e.jan||'')+'"></div>'
       +   '<div class="edit-field"><label>品番</label><input type="text" class="mono" id="edit-hinban-'+id+'" value="'+escapeHtml(e.hinban||'')+'"></div>'
@@ -2470,6 +2568,25 @@
       +   '<button type="button" class="edit-btn-save entry-edit-save" data-id="'+id+'">保存する</button>'
       + '</div>'
       + '</div>';
+  }
+
+  // 編集を開いたときに、保管してある写真があれば出す。
+  // 見つからなければ何も出さない（撮影より前に登録した行や、端末が違う場合）。
+  var editPhotoUrl_ = null;
+  function showEditPhoto_(id){
+    if (editPhotoUrl_){ try{ URL.revokeObjectURL(editPhotoUrl_); }catch(e){} editPhotoUrl_ = null; }
+    var box = document.getElementById('edit-photo-' + id);
+    if (!box) return;
+    loadPhotoFor_(id).then(function(blob){
+      if (!blob) return;
+      var el = document.getElementById('edit-photo-' + id);
+      if (!el) return;
+      try{
+        editPhotoUrl_ = URL.createObjectURL(blob);
+        el.querySelector('img').src = editPhotoUrl_;
+        el.hidden = false;
+      }catch(e){}
+    }, function(){});
   }
 
   function handleEditSaveClick(id){
@@ -2642,6 +2759,14 @@
       }catch(uiErr){
         showToast('保存は完了しましたが、画面の更新に失敗しました。再読み込みしてください', 'bad');
       }
+      // 読み取った写真を、この行に結びつけて端末に保管する（一覧で直すときに見る）
+      if (lastPhotoFile_){
+        (function(id, f){
+          tagCropBlob_(f).then(function(b){ return savePhotoFor_(id, b); })
+            .then(function(){}, function(){});
+        })(entry.id, lastPhotoFile_);
+        lastPhotoFile_ = null;
+      }
       // 撮りためた写真を取り込み中なら、登録できた写真を記録して次の1枚へ進む。
       // 記録するのは「登録できたもの」だけ。とばした写真は次回また候補に出る。
       var inBatch = !!batchCurrent_;
@@ -2680,6 +2805,7 @@
       }
       showToast('削除しました', '');
       unlinkEntryPhoto_(id);   // この行の元になった写真を、また取り込めるようにする
+      deletePhotoFor_(id);     // 保管していた写真も消す
       refreshEntries(false);
     }).catch(function(){
       showToast('通信エラーです', 'bad');
@@ -2875,6 +3001,10 @@
   document.getElementById('batch-bar').addEventListener('click', function(ev){
     var t = ev.target;
     if (t && t.id === 'batch-photo') openPhotoModal_(batchPhotoFullUrl_ || batchPhotoUrl_);
+  });
+  document.getElementById('entries-list').addEventListener('click', function(ev){
+    var t = ev.target;
+    if (t && t.classList && t.classList.contains('batch-photo') && t.src) openPhotoModal_(t.src);
   });
   document.getElementById('photo-close').addEventListener('click', function(){
     document.getElementById('photo-modal').hidden = true;
