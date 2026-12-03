@@ -232,7 +232,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.7</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v1.8</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -252,7 +252,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.7</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v1.8</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -391,6 +391,7 @@
       <label for="batch-date">この写真は、何日の売上ですか</label>
       <input type="date" id="batch-date">
     </div>
+    <button type="button" class="batch-link" id="batch-include-dup" hidden></button>
     <button type="button" class="batch-link" id="batch-date-toggle" hidden>まとめて別の日の売上にする</button>
     <button type="button" class="add-btn" id="batch-start">取り込みを始める</button>
     <button type="button" class="modal-cancel" id="batch-cancel" style="margin-top:9px;">やめる</button>
@@ -418,7 +419,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v1.7';
+  var APP_VERSION = 'v1.8';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -1524,6 +1525,7 @@
   var batchAdded_ = 0;       // 実際に登録できた枚数
   var batchSkipped_ = 0;     // とばした枚数
   var batchPending_ = null;  // 確認画面で待っている写真
+  var batchAllItems_ = null; // 登録済みも含めた、選ばれた写真すべて
   var batchFallbackDate_ = null;  // 撮影日が読めなかったときに使う日
   var batchForceDate_ = false;    // 撮影日を使わず、指定した日にまとめる
   var batchAuto_ = true;          // 1枚ずつ確認せず、読めたものは自動で登録する
@@ -1568,6 +1570,40 @@
     try{ var a = JSON.parse(localStorage.getItem(BATCH_SEEN_KEY) || '[]'); return a.length ? a : []; }
     catch(e){ return []; }
   }
+  // 一覧から行を削除したとき、その元になった写真を「登録済み」から外せるように、
+  // 「どの行がどの写真から登録されたか」を端末に覚えておく。
+  // これがないと、削除した商品の写真を選び直しても、とばされて読み直せない。
+  var BATCH_ENTRY_KEY = 'popup_batch_entry_fp';
+  function loadBatchMap_(){
+    try{ return JSON.parse(localStorage.getItem(BATCH_ENTRY_KEY) || '{}') || {}; }
+    catch(e){ return {}; }
+  }
+  function linkEntryPhoto_(entryId, fp){
+    if (!entryId || !fp) return;
+    try{
+      var m = loadBatchMap_();
+      m[entryId] = fp;
+      var keys = Object.keys(m);
+      if (keys.length > 800){
+        keys.slice(0, keys.length - 800).forEach(function(k){ delete m[k]; });
+      }
+      localStorage.setItem(BATCH_ENTRY_KEY, JSON.stringify(m));
+    }catch(e){}
+  }
+  // 行を削除したら、その写真を「登録済み」から外す。選び直せば、また読み取れる。
+  function unlinkEntryPhoto_(entryId){
+    try{
+      var m = loadBatchMap_();
+      var fp = m[entryId];
+      if (!fp) return;
+      delete m[entryId];
+      localStorage.setItem(BATCH_ENTRY_KEY, JSON.stringify(m));
+      var a = loadBatchSeen_();
+      var i = a.indexOf(fp);
+      if (i >= 0){ a.splice(i, 1); localStorage.setItem(BATCH_SEEN_KEY, JSON.stringify(a)); }
+    }catch(e){}
+  }
+
   function markBatchSeen_(k){
     try{
       var a = loadBatchSeen_();
@@ -1670,6 +1706,7 @@
     var html = '<ul class="batch-sum">'
       + '<li><span>選んだ写真</span><b>' + all.length + '枚</b></li>';
     if (dup) html += '<li><span>登録済み（とばします）</span><b>' + dup + '枚</b></li>';
+    batchAllItems_ = items;
     dates.forEach(function(d){
       html += '<li><span>' + escapeHtml(fmtDateLabel(d)) + 'に撮影</span><b>' + byDate[d] + '枚</b></li>';
     });
@@ -1691,7 +1728,11 @@
       html += '<p class="batch-count">撮影日が読めなかった分は、下で選んだ日の売上になります。</p>';
     }
     document.getElementById('batch-summary').innerHTML = html;
-    document.getElementById('batch-start').disabled = !fresh.length;
+    // 別の端末で消した場合など、結びつきが分からないときのための逃げ道
+    var again = document.getElementById('batch-include-dup');
+    again.hidden = !dup;
+    again.textContent = '登録済みの' + dup + '枚も、もう一度取り込む';
+    document.getElementById('batch-start').disabled = !fresh.length && !dup;
 
     // 撮影日がすべて読めているときは日付の選択を隠す（スタッフが選ぶ必要がない）。
     // 読めない分があるときと、「日付を指定する」を押したときだけ出す。
@@ -2443,6 +2484,7 @@
       var inBatch = !!batchCurrent_;
       if (inBatch){
         markBatchSeen_(batchCurrent_.fp);
+        linkEntryPhoto_(entry.id, batchCurrent_.fp);
         batchAdded_++;
         feedNextBatchPhoto();
       }
@@ -2474,6 +2516,7 @@
         return;
       }
       showToast('削除しました', '');
+      unlinkEntryPhoto_(id);   // この行の元になった写真を、また取り込めるようにする
       refreshEntries(false);
     }).catch(function(){
       showToast('通信エラーです', 'bad');
@@ -2669,6 +2712,15 @@
   document.getElementById('photo-close').addEventListener('click', function(){
     document.getElementById('photo-modal').hidden = true;
     document.getElementById('photo-modal-img').removeAttribute('src');
+  });
+  document.getElementById('batch-include-dup').addEventListener('click', function(){
+    if (!batchAllItems_) return;
+    var items = batchAllItems_;
+    try{ localStorage.setItem(BATCH_SEEN_KEY, JSON.stringify(
+      loadBatchSeen_().filter(function(k){
+        return !items.some(function(it){ return it.fp === k; });
+      }))); }catch(e){}
+    showBatchSummary_(items);
   });
   document.getElementById('batch-date-toggle').addEventListener('click', function(){
     // 撮影日ではなく、指定した1日にまとめたいとき（後日まとめて入力する場合など）
