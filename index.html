@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.4</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.5</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.4</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.5</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v3.4';
+  var APP_VERSION = 'v3.5';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -2681,7 +2681,7 @@
     document.getElementById('screen-list').hidden = (s !== 'list');
     document.getElementById('nav-add').className = 'screen-nav-btn' + (s==='add' ? ' active' : '');
     document.getElementById('nav-list').className = 'screen-nav-btn' + (s==='list' ? ' active' : '');
-    if (s === 'list'){ editingId = null; renderEntriesList(); }
+    if (s === 'list'){ setEditing_(null); renderEntriesList(); }
   }
 
   document.getElementById('pin-submit').addEventListener('click', function(){
@@ -2710,7 +2710,7 @@
       pin = v;
       savePin(pin);
       // 店舗が変わったら、前の店舗の表示状態を持ち越さないよう本日に戻す
-      if (s !== storeName){ selectedDate = todayStr(); editingId = null; }
+      if (s !== storeName){ selectedDate = todayStr(); setEditing_(null); }
       setStoreName(s);
       saveStore(storeName);
       document.getElementById('pin-error').textContent = '';
@@ -2861,7 +2861,7 @@
       return '<button type="button" class="'+cls+'" data-date="'+d+'">'+fmtDateLabel(d)+'</button>';
     }).join('');
     Array.prototype.forEach.call(wrap.querySelectorAll('.day-tab'), function(btn){
-      btn.addEventListener('click', function(){ selectedDate = btn.getAttribute('data-date'); editingId = null; render(); });
+      btn.addEventListener('click', function(){ selectedDate = btn.getAttribute('data-date'); setEditing_(null); render(); });
     });
   }
 
@@ -2871,6 +2871,22 @@
     document.getElementById('total-amount').textContent = '¥'+t.amountExcl.toLocaleString('ja-JP');
     document.getElementById('total-amount-incl').textContent = '税込¥'+t.amountIncl.toLocaleString('ja-JP');
     document.getElementById('list-heading').textContent = fmtDateLabel(selectedDate) + 'の明細';
+  }
+
+  // 一覧で編集している間は、8秒ごとの自動更新を止める。
+  //
+  // 更新が走ると一覧を丸ごと作り直すため、入力中の欄そのものが別の要素に
+  // 置き換わってしまう。実機では、サイズ欄に1文字打ったところでキーボードが
+  // 引っ込み、打ちかけの文字が消えていた。
+  // 取り込み中に自動更新を止めているのと同じ考え方で、編集中も止める。
+  function setEditing_(id){
+    editingId = id || null;
+    if (editingId){
+      pauseBatchPolling_();
+    } else if (!batchTotal_){
+      // 取り込み中は止めたままにする（取り込みが終わったときに再開される）
+      resumeBatchPolling_();
+    }
   }
 
   function renderEntriesList(){
@@ -2887,10 +2903,10 @@
       btn.addEventListener('click', function(){ handleDeleteClick(btn.getAttribute('data-id')); });
     });
     Array.prototype.forEach.call(el.querySelectorAll('.entry-edit-open'), function(btn){
-      btn.addEventListener('click', function(){ editingId = btn.getAttribute('data-id'); renderEntriesList(); });
+      btn.addEventListener('click', function(){ setEditing_(btn.getAttribute('data-id')); renderEntriesList(); });
     });
     Array.prototype.forEach.call(el.querySelectorAll('.entry-edit-cancel'), function(btn){
-      btn.addEventListener('click', function(){ editingId = null; renderEntriesList(); });
+      btn.addEventListener('click', function(){ setEditing_(null); renderEntriesList(); });
     });
     Array.prototype.forEach.call(el.querySelectorAll('.entry-edit-save'), function(btn){
       btn.addEventListener('click', function(){ handleEditSaveClick(btn.getAttribute('data-id')); });
@@ -2998,7 +3014,7 @@
       for (k in updated){ merged[k] = updated[k]; }
       entries[idx] = merged;
     }
-    editingId = null;
+    setEditing_(null);
     render();
     apiPost({ pin: pin, action: 'update', id: id, entry: updated }).then(function(json){
       if (!json.ok){
@@ -3174,7 +3190,7 @@
     if (!window.confirm('この行を削除しますか？')) return;
     var idx = entries.findIndex(function(x){ return x.id===id; });
     var removed = idx>=0 ? entries.splice(idx,1)[0] : null;
-    if (editingId === id) editingId = null;
+    if (editingId === id) setEditing_(null);
     render();
     apiPost({ pin: pin, action: 'delete', id: id }).then(function(json){
       if (!json.ok){
@@ -3421,7 +3437,8 @@
   });
 
   document.addEventListener('visibilitychange', function(){
-    if (document.visibilityState === 'visible' && pin) refreshEntries(false);
+    // 編集中は取り直さない。一覧を作り直すと、入力中の欄が置き換わってしまう
+    if (document.visibilityState === 'visible' && pin && !editingId) refreshEntries(false);
   });
 })();
 </script>
