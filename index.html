@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.4</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v2.5</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.4</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v2.5</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v2.4';
+  var APP_VERSION = 'v2.5';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -570,8 +570,28 @@
     }
     return '';
   }
+  // タグの一番上の行は「品番　サイズ」の並びになっている。
+  //   KH805003   7.0 ／ SP82120318  37 ／ KA0084008   S
+  // 行をまたいで別々に探すより、この並びを手がかりにしたほうが正確に拾える。
+  // 1文字ずつ探すと、バーコードの数字や価格を品番と取り違えることがあった。
+  function hinbanSizeFromLine_(text){
+    var lines = String(text || '').split(/\n/);
+    for (var i=0;i<lines.length;i++){
+      var l = maskBarcodeDigits_(lines[i]);
+      var m = l.match(/([A-Za-z]{2,3})\s?-?\s?(\d{5,9})(?![\d])/);
+      if (!m) continue;
+      var rest = l.slice(m.index + m[0].length);
+      var size = '';
+      var sm = rest.match(/(?:^|[^0-9A-Za-z.])((?:XXS|XS|S|M|L|LL|XL|XXL|XXXL|F|FREE)|(?:\d{1,2}(?:\.\d)?))(?![0-9A-Za-z])/i);
+      if (sm) size = String(sm[1]).toUpperCase();
+      return { hinban: (m[1]+m[2]).toUpperCase(), size: size };
+    }
+    return { hinban: '', size: '' };
+  }
   function extractHinbanFromText(text){
-    var re = /\b[A-Za-z]{1,4}-?\d{5,10}\b/g;
+    var r = hinbanSizeFromLine_(text);
+    if (r.hinban) return r.hinban;
+    var re = /\b[A-Za-z]{1,4}-?\d{5,10}\b/g;   // 従来の探し方（受け皿）
     var m = re.exec(text);
     return m ? m[0].toUpperCase() : '';
   }
@@ -661,6 +681,40 @@
     }
     return '';
   }
+  // タグのカラー欄は、品番の行と価格の行のあいだにある。
+  //   KH101020   9.5
+  //   バルティック/ワイルドライム   ← これ
+  //   税込価格 ¥22,000
+  // 色名の一覧と照合する方法では、ブランド固有の名前（バルティックなど）を
+  // 拾えなかったため、位置で探す。
+  // ただし読み取りが崩れている行を入れてしまうと直す手間が増えるので、
+  // ほぼカタカナだけで構成されている行に限って採用する。
+  function colorByPosition_(text){
+    var lines = String(text || '').split(/\n/).map(function(l){ return l.trim(); });
+    var start = -1, end = lines.length;
+    for (var i=0;i<lines.length;i++){
+      if (start < 0 && /[A-Za-z]{2,3}\s?-?\s?\d{5,9}/.test(maskBarcodeDigits_(lines[i]))) start = i;
+      if (start >= 0 && i > start && /税込|本体|価格|[¥￥]/.test(lines[i])){ end = i; break; }
+    }
+    // 品番が読めなかったときは、先頭から価格の行までを対象にする
+    if (start < 0){
+      start = -1;
+      for (var k2=0;k2<lines.length;k2++){
+        if (/税込|本体|価格|[¥￥]/.test(lines[k2])){ end = k2; break; }
+      }
+    }
+    var best = '';
+    for (var j=start+1;j<end;j++){
+      var l = lines[j];
+      if (l.length < 3 || l.length > 24) continue;
+      var kana = (l.match(/[ァ-ヴー]/g) || []).length;
+      var other = (l.replace(/[\s\/／・]/g, '').length) - kana;
+      if (kana >= 3 && other === 0) best = l;   // カタカナと区切り記号だけの行
+      else if (kana >= 3) best = '';            // 崩れている行が続くときは採用しない
+    }
+    return best.replace(/\s+/g, '');
+  }
+
   function extractColorFromText(text){
     var lines = String(text||'').split(/\n/);
     for (var i=0;i<lines.length;i++){
@@ -703,10 +757,19 @@
     var labeled = raw.match(/(?:SIZE|サイズ)\s*[:：]?\s*([A-Za-z0-9]{1,5})/i);
     if (labeled) return String(labeled[1]).toUpperCase();
 
+    // 品番と同じ行に並んでいるサイズ。靴の「7.0」「9.5」のような
+    // 小数の表記も、このやり方なら拾える。
+    var pair = hinbanSizeFromLine_(raw);
+    if (pair.size) return pair.size;
+
     // 2) ラベルなしの数字を探す。この時点で、日本表記のサイズと
     //    バーコードの数字は取り除いておく（別のサイズを拾わないため）。
     var cleaned = raw.replace(/JPN\s*[:：]?\s*[0-9.]+/ig, ' ');
-    cleaned = cleaned.split(/\n/).map(maskBarcodeDigits_).join('\n');
+    // 価格の行はサイズを探す対象から外す。
+    // 「税込価格 ¥22,000」の 22 をサイズとして拾ってしまったことがあった。
+    cleaned = cleaned.split(/\n/).filter(function(l){
+      return !/税込|本体|価格|[¥￥]|円/.test(l);
+    }).map(maskBarcodeDigits_).join('\n');
     var tokens = cleaned.split(/[^A-Za-z0-9]+/);
     var i, t;
     for (i=0;i<tokens.length;i++){
@@ -977,6 +1040,31 @@
   //   長辺1600＋くっきり化  … 6枚
   // 画素が多すぎると、かえって文字の判別が落ちる。
   // 従来読めていた写真でも、単価の読み取り結果は変わらないことを確認済み。
+  // タグ部分だけを切り出して文字認識にかけるための下ごしらえ。
+  // 写真全体を2000pxに縮めると、タグが画面の2〜3割しか写っていない場合、
+  // タグの文字は600px相当にしかならない。切り出してから2000pxにすれば
+  // 文字が3倍ほど大きくなり、品番やカラーが読めるようになる。
+  // 実機の写真で、全体では読めなかった KA0151001 が切り出しでは読めた。
+  function preprocessTagCrop(file, longSide){
+    return loadImageEl_(file).then(function(img){
+      var box = tagBox_(img);
+      if (!box) throw new Error('no tag box');
+      var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+      var sx = Math.round(box.x0*w), sy = Math.round(box.y0*h);
+      var sw = Math.max(1, Math.round((box.x1-box.x0)*w));
+      var sh = Math.max(1, Math.round((box.y1-box.y0)*h));
+      var scale = Math.min(2.5, (longSide || 2000)/Math.max(sw, sh));
+      var dw = Math.max(1, Math.round(sw*scale)), dh = Math.max(1, Math.round(sh*scale));
+      var c = document.createElement('canvas'); c.width = dw; c.height = dh;
+      var ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+      sharpenOnly_(c);
+      return canvasToBlob_(c);
+    });
+  }
+
   function preprocessGeneral(file, longSide){
     return loadImageEl_(file).then(function(img){
       var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
@@ -1590,16 +1678,32 @@
       });
     }).catch(function(){ return { jan: '', decoded: false, candidates: [] }; });
 
-    withTimeout_(Promise.all([generalTextP, janResultP]), 90000)
+    // 品番・カラーは写真全体からは読めないことが多い。
+    // 読めなかったときだけ、タグを切り出してもう一度読む（読めたときは実行しない）。
+    var withCropP = generalTextP.then(function(t){
+      var need = !extractHinbanFromText(t) || !(colorByPosition_(t) || extractColorFromText(t));
+      if (!need) return { text: t, crop: '' };
+      return preprocessTagCrop(file, 2000)
+        .then(function(input){ return runOcr(input); })
+        .then(function(cropText){ return { text: t, crop: cropText || '' }; },
+              function(){ return { text: t, crop: '' }; });
+    }, function(){ return { text: '', crop: '' }; });
+
+    withTimeout_(Promise.all([withCropP, janResultP]), 120000)
       .then(function(results){
-        var generalText = results[0] || '';
+        var pair = results[0] || { text: '', crop: '' };
+        var generalText = pair.text || '';
+        // 切り出した写真の読み取りは、品番・サイズ・カラーにだけ使う。
+        // 価格とJANコードは写真全体の結果が確かなので、そちらを動かさない。
+        var cropText = pair.crop || '';
         var janResult = results[1] || { jan: '', decoded: false, candidates: [] };
         var decodedJan = janResult.decoded ? janResult.jan : '';
         // 品番・サイズ・価格は写真全体の文字から拾う（バーコード側の数字は混ぜない）
         var text = generalText;
-        var hinban = extractHinbanFromText(text);
-        var size = extractSizeFromText(text);
-        var color = extractColorFromText(text);
+        var hinban = extractHinbanFromText(text) || extractHinbanFromText(cropText);
+        var size = extractSizeFromText(text) || extractSizeFromText(cropText);
+        var color = colorByPosition_(text) || colorByPosition_(cropText)
+                 || extractColorFromText(text) || extractColorFromText(cropText);
         var price = extractPriceFromText(text);
         var priceExcl = extractExclPriceFromText(text, price);
         // 税込として拾った金額が、実はカッコ内の本体価格だった場合を直す
