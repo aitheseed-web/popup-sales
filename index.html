@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.5</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.7</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.5</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.7</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v3.5';
+  var APP_VERSION = 'v3.7';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -803,6 +803,15 @@
     var num = parseInt(m[1].replace(/[,.\s]/g, ''), 10);
     return (isFinite(num) && num>=100 && num<=999999) ? num : null;
   }
+  // 日本語の文字認識は「税 込 価 格」のように1文字ずつ空白を空けて返すことがある。
+  // そのままだと「税込」という語を見つけられず、読み取った金額が正しいかどうかの
+  // 判定（確信チェック）がいつも不合格になり、取り込みが1枚ずつの入力に回ってしまう。
+  // 日本語の文字どうしに挟まれた空白だけを詰めて語を復元する。
+  // 使うのは判定のときだけで、金額を拾う処理には使わない（読み取った値は変わらない）。
+  function jpSqueeze_(s){
+    return String(s == null ? '' : s)
+      .replace(/([　-ヿ㐀-鿿ｦ-ﾟ])[ \t　]+(?=[　-ヿ㐀-鿿ｦ-ﾟ])/g, '$1');
+  }
   function extractPriceFromText(text){
     var lines = text.split(/\n/).map(function(l){ return l.trim(); }).filter(function(l){ return l; });
     // 1)「税込」を含む行（「本体」「税抜」の行は除く）から数値を探す。
@@ -894,7 +903,7 @@
     try{ re = new RegExp(pat); }catch(e){ return false; }
     var lines = (text || '').split(/\n/);
     for (var i=0;i<lines.length;i++){
-      if (!/税込/.test(lines[i])) continue;
+      if (!/税込/.test(jpSqueeze_(lines[i]))) continue;
       if (re.test(maskBarcodeDigits_(lines[i]))) return true;
     }
     return false;
@@ -911,7 +920,7 @@
     // 9,800と読まれた。本体18,000は「税込より大きい」という理由だけで
     // 捨てられ、9,800÷1.1＝8,909円が登録されてしまった。
     if (incl && exclRaw && Math.abs(Math.round(exclRaw*1.1) - incl) > 2) return false;
-    if (!/税込|税抜|本体|価格|円/.test(text || '')) return false;
+    if (!/税込|税抜|本体|価格|円/.test(jpSqueeze_(text || ''))) return false;
     var v = excl || incl;
     if (!(v >= 300 && v <= 500000)) return false;
     // タグに印字された税抜きをそのまま使う場合は、計算していないので確か
@@ -1755,13 +1764,25 @@
               function(){ return { text: t, crop: '' }; });
     }, function(){ return { text: '', crop: '' }; });
 
-    withTimeout_(Promise.all([withCropP, janResultP]), 120000)
+    // 全体でも切り出しでも金額が取れなかったときだけ、読み直しを走らせる
+    var withRescueP = withCropP.then(function(pair){
+      var has = function(s){
+        return !!(s && (extractPriceFromText(s) || extractExclPriceFromText(s, null)));
+      };
+      if (has(pair.text) || has(pair.crop)) return pair;
+      return priceRescueText_(file).then(function(rt){
+        return { text: pair.text, crop: pair.crop, rescue: rt || '' };
+      }, function(){ return pair; });
+    }, function(){ return { text: '', crop: '' }; });
+
+    withTimeout_(Promise.all([withRescueP, janResultP]), 150000)
       .then(function(results){
         var pair = results[0] || { text: '', crop: '' };
         var generalText = pair.text || '';
         // 切り出した写真の読み取りは、品番・サイズ・カラーにだけ使う。
         // 価格とJANコードは写真全体の結果が確かなので、そちらを動かさない。
         var cropText = pair.crop || '';
+        var rescueText = pair.rescue || '';
         var janResult = results[1] || { jan: '', decoded: false, candidates: [] };
         var decodedJan = janResult.decoded ? janResult.jan : '';
         // 品番・サイズ・価格は写真全体の文字から拾う（バーコード側の数字は混ぜない）
@@ -1779,6 +1800,18 @@
           var ce = extractExclPriceFromText(cropText, cp);
           if (cp || ce){ text = cropText; price = cp; priceExcl = ce; }
         }
+        // バーコードを基準に切り出して読み直した結果。
+        // ここまでで金額が取れていない写真にだけ効く。
+        if (rescueText && !extractPriceFromText(text) && !extractExclPriceFromText(text, null)){
+          var rp = extractPriceFromText(rescueText);
+          var re2 = extractExclPriceFromText(rescueText, rp);
+          if (rp || re2){ text = rescueText; price = rp; priceExcl = re2; }
+        }
+        // 品番は「英字2〜3文字＋数字5〜9桁」という形が決まっているので、
+        // 読み直しの結果からでも誤った値は入りにくい。
+        // サイズとカラーは行の位置で拾っており、読み直しの断片からでは
+        // 誤った値が入りうるため、ここでは埋めない（空のままにする）。
+        if (rescueText && !hinban) hinban = extractHinbanFromText(rescueText);
         // 1.1倍の関係にある金額の組が見つかれば、文字の読み取りより優先する
         var pair = pricePairFromText_(text);
         if (pair){
@@ -2190,6 +2223,136 @@
     var area = (box.x1-box.x0)*(box.y1-box.y0);
     return (area > 0.02 && area < 0.90) ? box : null;
   }
+  // ---- バーコードを手がかりに、値札の印字部分を囲む ----
+  // tagBox_ は「暗い画素が多い行・列」で探すため、写真の縁に机の影などが写っていると
+  // そちらに引きずられて、値札の上半分（品番・価格）を切り落としてしまうことがあった。
+  // バーコードは縦線が密に並んだ帯なので、机の影とは取り違えにくい。
+  // その位置を基準に、上へ伸ばした範囲を値札の印字部分とみなす。
+  function barcodeBandBox_(img){
+    try{
+      var sw = 600;
+      var scale = Math.min(1, sw/(img.naturalWidth||img.width));
+      var w = Math.max(1, Math.round((img.naturalWidth||img.width)*scale));
+      var h = Math.max(1, Math.round((img.naturalHeight||img.height)*scale));
+      var c = document.createElement('canvas'); c.width = w; c.height = h;
+      var ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      var d = ctx.getImageData(0,0,w,h).data;
+      releaseCanvas_(c);
+      // 横方向に急な明暗差がある画素（＝縦線のふち）を数える
+      var edge = new Uint8Array(w*h), rowScore = new Float64Array(h);
+      for (var y=0;y<h;y++){
+        var base = y*w*4, count = 0;
+        for (var x=1;x<w;x++){
+          var i = base + x*4, j = i - 4;
+          var g1 = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+          var g0 = 0.299*d[j] + 0.587*d[j+1] + 0.114*d[j+2];
+          if (Math.abs(g1-g0) > 40){ edge[y*w+x] = 1; count++; }
+        }
+        rowScore[y] = count;
+      }
+      var k = Math.max(3, Math.round(h*0.02)), half = Math.floor(k/2);
+      var sm = new Float64Array(h);
+      for (var y2=0;y2<h;y2++){
+        var s2=0, n2=0;
+        for (var t=y2-half; t<=y2+half; t++){ if (t>=0 && t<h){ s2+=rowScore[t]; n2++; } }
+        sm[y2] = n2 ? s2/n2 : 0;
+      }
+      var peak=0, peakIdx=0;
+      for (var y3=0;y3<h;y3++){ if (sm[y3]>peak){ peak=sm[y3]; peakIdx=y3; } }
+      if (peak <= 0) return null;
+      var thr = peak*0.45, top=peakIdx, bot=peakIdx;
+      while (top-1>=0 && sm[top-1]>=thr) top--;
+      while (bot+1<h && sm[bot+1]>=thr) bot++;
+      // 帯の中で、縦線が並んでいる列の範囲を求める（＝バーコードの左右の端）
+      var colScore = new Float64Array(w), cmax = 0;
+      for (var x2=0;x2<w;x2++){
+        var cs=0;
+        for (var y4=top; y4<=bot; y4++){ if (edge[y4*w+x2]) cs++; }
+        colScore[x2] = cs; if (cs > cmax) cmax = cs;
+      }
+      if (cmax <= 0) return null;
+      var lim = cmax*0.30, left=-1, right=-1;
+      for (var x3=0;x3<w;x3++){ if (colScore[x3] >= lim){ if (left<0) left=x3; right=x3; } }
+      if (left < 0) return null;
+      return { top: top/h, bottom: (bot+1)/h, left: left/w, right: (right+1)/w };
+    }catch(err){ return null; }
+  }
+  // バーコードの帯から、値札の印字部分のおおよその範囲を作る。
+  // upMul＝バーコードの高さの何倍だけ上に伸ばすか、sideMul＝左右に広げる割合。
+  function barcodeTagBox_(img, upMul, sideMul){
+    var b = barcodeBandBox_(img);
+    if (!b) return null;
+    var bh = b.bottom - b.top, bw = b.right - b.left;
+    if (!(bh > 0) || !(bw > 0)) return null;
+    var box = { x0: Math.max(0, b.left - bw*sideMul), y0: Math.max(0, b.top - bh*upMul),
+                x1: Math.min(1, b.right + bw*sideMul), y1: Math.min(1, b.bottom + bh*0.6) };
+    var area = (box.x1-box.x0)*(box.y1-box.y0);
+    return (area > 0.02) ? box : null;
+  }
+  // 表示用の切り出し範囲。tagBox_ とバーコード基準の範囲を足し合わせる。
+  // 足すだけなので、これまで正しく切り出せていた写真の範囲が狭くなることはない。
+  function displayTagBox_(img){
+    var a = tagBox_(img);
+    var b = barcodeTagBox_(img, 4.5, 0.9);
+    if (!a) return b;
+    if (!b) return a;
+    return { x0: Math.min(a.x0,b.x0), y0: Math.min(a.y0,b.y0),
+             x1: Math.max(a.x1,b.x1), y1: Math.max(a.y1,b.y1) };
+  }
+  // 指定した範囲を切り出して、文字を読みやすくした画像にする。
+  function cropBoxToBlob_(img, box, longSide){
+    var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
+    var sx = Math.round(box.x0*w), sy = Math.round(box.y0*h);
+    var sw = Math.max(1, Math.round((box.x1-box.x0)*w));
+    var sh = Math.max(1, Math.round((box.y1-box.y0)*h));
+    var scale = Math.min(2.5, (longSide || 1600)/Math.max(sw, sh));
+    var dw = Math.max(1, Math.round(sw*scale)), dh = Math.max(1, Math.round(sh*scale));
+    var c = document.createElement('canvas'); c.width = dw; c.height = dh;
+    var ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+    sharpenOnly_(c);
+    return canvasToBlob_(c);
+  }
+  // 読み直した文字を、金額として拾えるように整える。
+  // 日本語の文字認識は「¥」を y や v と、数字を丸数字（③など）と取り違えることがある。
+  // 読み直しの結果にだけ使うので、これまでの読み取り結果は変わらない。
+  function normalizeRescueText_(t){
+    if (!t) return '';
+    var CIRCLED = '⓪①②③④⑤⑥⑦⑧⑨';
+    t = t.replace(/[⓪①-⑨]/g, function(c){ return String(CIRCLED.indexOf(c)); });
+    // 数字の直前にあるものだけを「¥」とみなす（品番などの文字は巻き込まない）
+    t = t.replace(/[yYvV]\s*(?=[0-9])/g, '¥');
+    return t;
+  }
+  // ---- 単価の読み直し ----
+  // 値札が写真の中で小さく写っていると、写真全体の文字認識が1文字も返さないことがある
+  // （白い机の上の白い値札など、白黒に分けたときに背景が一面の塊になってしまうため）。
+  // そのときだけ、バーコードを基準に印字部分を切り出して読み直す。
+  // 全体の読み取りで金額が取れた写真では一切動かないので、
+  // これまで読めていた写真の結果は変わらない。
+  function priceRescueText_(file){
+    return loadImageEl_(file).then(function(img){
+      var box = barcodeTagBox_(img, 3.5, 0.6);
+      if (!box) return '';
+      var ladder = [1600, 2000];
+      var step = function(i){
+        if (i >= ladder.length) return Promise.resolve('');
+        return cropBoxToBlob_(img, box, ladder[i])
+          .then(function(input){ return runOcr(input); })
+          .then(function(t){
+            t = normalizeRescueText_((t||'').trim());
+            // 税込と本体が1.1倍の関係で揃っていれば、そこで確定して打ち切る
+            if (t && pricePairFromText_(t)) return t;
+            return step(i+1).then(function(next){ return next || t; });
+          }, function(){ return step(i+1); });
+      };
+      return step(0);
+    }, function(){ return ''; });
+  }
+
   // 表示用に、タグ部分だけを切り出した画像を作る。
   // 写真全体のままだと、タグが小さく写っている場合に画面上で読めないため。
   function canvasToJpegBlob_(canvas, quality){
@@ -2203,7 +2366,7 @@
   // 保存用：タグ部分を切り出したJPEG。1枚あたり数十KB程度に収める。
   function tagCropBlob_(file, longSide){
     return loadImageEl_(file).then(function(img){
-      var box = tagBox_(img);
+      var box = displayTagBox_(img);
       var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
       var sx = 0, sy = 0, sw = w, sh = h;
       if (box){
@@ -2281,7 +2444,7 @@
 
   function tagCropUrl_(file){
     return loadImageEl_(file).then(function(img){
-      var box = tagBox_(img);
+      var box = displayTagBox_(img);
       if (!box) throw new Error('no box');
       var w = img.naturalWidth||img.width, h = img.naturalHeight||img.height;
       var sx = Math.round(box.x0*w), sy = Math.round(box.y0*h);
