@@ -271,7 +271,7 @@
 
 <div class="modal" id="pin-modal">
   <div class="modal-card">
-    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.7</span></h3>
+    <h3>店舗名と合言葉を入力してください <span class="app-version mono" id="pin-version">v3.8</span></h3>
     <p>店舗名は、確定したときのファイル名（店舗名＋日付）に使われます。</p>
     <div class="field">
       <label for="store-input">店舗名（必須）</label>
@@ -291,7 +291,7 @@
     <div class="brand">
       <h1>POPUP売上</h1>
       <button type="button" class="tag tag-btn" id="store-tag" title="タップすると店舗を切り替えられます">店舗未設定</button>
-      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.7</span>
+      <span class="app-version mono" id="app-version" title="アプリのバージョン">v3.8</span>
       <span class="sync-dot" id="sync-dot" title="同期状態"></span>
     </div>
     <div id="day-tabs" class="day-tabs"></div>
@@ -461,7 +461,7 @@
   // ↑↑↑ ここまで ↑↑↑
 
   // 画面右上に表示されるバージョン。どの版が動いているか確認するために使う。
-  var APP_VERSION = 'v3.7';
+  var APP_VERSION = 'v3.8';
   var POLL_MS = 8000;
   var pin = null;
   var storeName = '';       // 店舗名（合言葉と一緒に入力し、確定ファイル名に使う）
@@ -525,6 +525,18 @@
   // どちらもそのままの桁数で扱う。
   function janLooksValid(jan){
     return /^\d{8}$/.test(jan) || /^\d{12}$/.test(jan) || /^\d{13}$/.test(jan);
+  }
+  // UPC-A（12桁）は、タグにもマスタにも先頭に0を付けた13桁で載っていることが多い。
+  // 販売管理のJANマスタが13桁なので、12桁のまま登録すると取込時に一致せず、
+  // 明細がそのまま落ちてしまう（実機で 840404868567 が消えた例がある）。
+  // 検査桁が合っている12桁にかぎり、先頭に0を付けて13桁にそろえる。
+  // 12桁のUPC-Aは、先頭に0を足した13桁にしても検査桁は変わらないため、
+  // この付け替えで番号が別物になることはない。
+  // 検査桁が合わないものは読み違い・打ち間違いの可能性があるので、そのまま残す
+  // （確認リストに「先頭の0が落ちている可能性」として出る）。
+  function janToThirteen_(jan){
+    var d = String(jan == null ? '' : jan).trim();
+    return (/^\d{12}$/.test(d) && isValidEanChecksum(d)) ? ('0' + d) : d;
   }
   function calcExcl(priceIncl){ return Math.round(priceIncl/1.1); }
 
@@ -1833,6 +1845,7 @@
         } else if (janFromTextOk_(janResult.jan)){
           jan = janResult.jan;
         }
+        jan = janToThirteen_(jan);
         var janSource = jan ? (janResult.decoded ? 'decoded' : 'ocr') : '';
         // バーコード側で決まらなかったときは、写真全体の読み取り結果から拾い直す。
         // バーコードの下の数字はタグ全体にも写っているため、数字専用エンジンが
@@ -1840,7 +1853,7 @@
         // 採用するのはチェックデジットが合ったものだけなので、誤った値は入らない。
         if (!jan){
           var janFromGeneral = extractJanFromText(text);
-          if (janLooksValid(janFromGeneral)){ jan = janFromGeneral; janSource = 'general'; }
+          if (janLooksValid(janFromGeneral)){ jan = janToThirteen_(janFromGeneral); janSource = 'general'; }
         }
 
         // 参考表示は「読み取れた意味のある内容」だけにする。
@@ -3149,7 +3162,7 @@
   }
 
   function handleEditSaveClick(id){
-    var jan = document.getElementById('edit-jan-'+id).value.trim();
+    var jan = janToThirteen_(document.getElementById('edit-jan-'+id).value.trim());
     var hinban = document.getElementById('edit-hinban-'+id).value.trim();
     var size = document.getElementById('edit-size-'+id).value.trim();
     var color = document.getElementById('edit-color-'+id).value.trim();
@@ -3266,7 +3279,8 @@
   }
 
   function handleAddClick(){
-    var jan = document.getElementById('jan-input').value.trim();
+    var jan = janToThirteen_(document.getElementById('jan-input').value.trim());
+    if (jan) document.getElementById('jan-input').value = jan;
     var hinban = document.getElementById('hinban-input').value.trim();
     var size = document.getElementById('size-input').value.trim();
     var color = document.getElementById('color-input').value.trim();
@@ -3537,7 +3551,7 @@
   }
 
   function onScanSuccess(text){
-    var jan = (text||'').replace(/\D/g,'');
+    var jan = janToThirteen_((text||'').replace(/\D/g,''));
     closeScanner();
     document.getElementById('jan-input').value = jan;
     if (navigator.vibrate) navigator.vibrate(80);
